@@ -14,6 +14,7 @@ import com.nikonlink.app.NLinkApp
 import com.nikonlink.app.R
 import com.nikonlink.app.device.model.ConnectionState
 import com.nikonlink.app.device.connect.ConnectionManager
+import com.nikonlink.app.shared.common.AppEventLogger
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -37,10 +38,18 @@ class ConnectionService : LifecycleService() {
         private const val TAG = "ConnectionService"
         private const val NOTIFICATION_ID = 1001
         private const val WAKELOCK_TAG = "N-Link::ConnectionWakeLock"
+
+        /** BK-27：只记录「服务被系统重启前是否处于活动会话」，不据此自动重连。 */
+        private const val PREFS = "conn_service_state"
+        private const val KEY_ACTIVE = "active"
+        private const val KEY_STATE = "last_state"
     }
 
     @Inject
     lateinit var connectionManager: ConnectionManager
+
+    @Inject
+    lateinit var eventLogger: AppEventLogger
 
     private var wakeLock: PowerManager.WakeLock? = null
 
@@ -55,6 +64,18 @@ class ConnectionService : LifecycleService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
+        if (intent == null) {
+            // BK-27：系统按 START_STICKY 重建服务时 intent 为 null。
+            // 这里**只记录**上次是否处于活动会话，不自动发起重连：
+            // 机身异常断链后有 20–40s 会话释放窗口，自动恢复会直接撞占用。
+            val sp = getSharedPreferences(PREFS, MODE_PRIVATE)
+            eventLogger.event(
+                "service_restart",
+                "intent" to "null",
+                "was_active" to sp.getBoolean(KEY_ACTIVE, false),
+                "last" to (sp.getString(KEY_STATE, null) ?: "unknown")
+            )
+        }
         // START_STICKY: 服务被杀后自动重启
         // PRD 3.5: App 被杀 → 前台服务自动重启
         return START_STICKY
@@ -134,6 +155,12 @@ class ConnectionService : LifecycleService() {
     private fun observeConnectionState() {
         lifecycleScope.launch {
             connectionManager.connectionState.collectLatest { state ->
+                // BK-27：落一份最后状态，供服务被系统重建时判断「上次是否还在会话里」。
+                // 只写 SharedPreferences（状态变化频率低），不触发任何连接动作。
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                    .putBoolean(KEY_ACTIVE, state != ConnectionState.DISCONNECTED)
+                    .putString(KEY_STATE, state.name)
+                    .apply()
                 val (title, text) = renderNotification(state)
                 updateNotification(title, text)
             }

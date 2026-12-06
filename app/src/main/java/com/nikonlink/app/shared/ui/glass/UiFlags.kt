@@ -78,9 +78,12 @@ object UiFlags {
     /**
      * v2.5 FR-13：影调工具（本批先做**伪彩**，RGB 分量波形随后）。
      *
-     * **默认关**。关掉 = 取景叠加层只剩网格线与水平仪，与 v2.3.2 逐帧一致
-     * （伪彩每帧多花的钱只在开启后才发生，见验收①的帧率要求）。
+     * **默认开（2026-12-04 由用户拍板全开）**。关掉 = 取景叠加层只剩网格线与水平仪，
+     * 与 v2.3.2 逐帧一致（伪彩每帧多花的钱只在开启后才发生，见验收①的帧率要求）。
      * 这一项是本 App 黑白体系的一处有意例外：伪彩靠颜色传信息，改成灰阶等于把工具删了。
+     *
+     * 开闸后设置页会出现对应开关；每个工具仍由 [AppSettings] 的独立偏好控制，默认不启用，
+     * 不会在用户没点的情况下改变取景渲染。
      */
     const val TONE_TOOLS = "v25_tone_tools"
 
@@ -104,7 +107,7 @@ object UiFlags {
         ALBUM_INCR to true,
         SHUTTER_XCHECK to true,
         PROTECT_SELECT to true,
-        TONE_TOOLS to false,
+        TONE_TOOLS to true,
         RAW_PAIR to true,
     )
 
