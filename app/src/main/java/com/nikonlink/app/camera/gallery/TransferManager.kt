@@ -979,12 +979,10 @@ class TransferManager @Inject constructor(
             if (!outcome.isComplete) {
                 // FR-05 验收③：「机身续传范围之外」与「链路断了」必须分开说 ——
                 // 前者重连一万次也不会好，得知道为什么；后者才是可以重试的。
-                val (reasonCode, userText) = when (outcome) {
-                    DownloadOutcome.BeyondResumeRange -> "no_resume" to
-                        "这份文件超过 2GB，机身不支持从中间接着传；已重试整份仍未完成，请靠近路由器或改用数据线后重试"
-                    else -> "incomplete" to
-                        "传输中断（${tempFile.length()}/${file.size}），请检查连接后重试"
-                }
+                // FR-50：分类码不变（日志/原因码契约），用户文案统一走纯函数，
+                // 补上「已出 N/M + 百分比 + 可否续传」，协议上限与链路中断仍分开说。
+                val reasonCode = if (outcome == DownloadOutcome.BeyondResumeRange) "no_resume" else "incomplete"
+                val userText = TransferFailureBrief.text(outcome, tempFile.length(), file.size)
                 Timber.tag(TAG).w("Incomplete transfer (%s): ${tempFile.length()}/${file.size} via ${channelName(transport)}", reasonCode)
                 recordTransfer(reasonCode)
                 eventLogger.event("download_fail", "handle" to file.handle, "reason" to reasonCode)
