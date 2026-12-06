@@ -57,6 +57,7 @@ viewpager2 = { group = "androidx.viewpager2", name = "viewpager2", version.ref =
 # WorkManager
 work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx", version.ref = "workManager" }
 work-hilt = { group = "androidx.hilt", name = "hilt-work", version = "1.2.0" }
+hilt-work-compiler = { group = "androidx.hilt", name = "hilt-compiler", version = "1.2.0" }
 
 # Image Loading
 

@@ -103,6 +103,9 @@ dependencies {
     // Hilt DI
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
+    // @HiltWorker 的绑定由 androidx.hilt 的处理器生成；缺它时 HiltWorkerFactory 无法解析 Worker，
+    // WorkManager 会回退反射构造并抛 NoSuchMethodException（2026-12-05 模拟器实测）。
+    ksp(libs.hilt.work.compiler)
 
     // Room Database
     implementation(libs.room.runtime)
