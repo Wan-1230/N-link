@@ -25,7 +25,10 @@ import com.google.android.material.shape.CornerFamily
 import com.google.android.material.shape.ShapeAppearanceModel
 import com.nikonlink.app.R
 import com.nikonlink.app.camera.gallery.CameraFileFormat
+import androidx.activity.result.contract.ActivityResultContracts
 import com.nikonlink.app.camera.gallery.PreviewShareExporter
+import com.nikonlink.app.camera.gallery.export.CubeLut
+import com.nikonlink.app.camera.gallery.export.ExportStyle
 import com.nikonlink.app.camera.gallery.TransferManager
 import com.nikonlink.app.databinding.ActivityShareBinding
 import com.nikonlink.app.shared.common.AppSettings
@@ -93,7 +96,10 @@ class ShareActivity : AppCompatActivity() {
         val uris: List<Uri>,
         val skipped: List<String>,
         val failed: List<String>,
-        val failures: List<String>
+        val failures: List<String>,
+        /** FR-08b：源图没有 GPS / 有标签但读不出，各多少张（只提示，不阻断分享） */
+        val gpsMissing: Int = 0,
+        val gpsUnreadable: Int = 0
     )
 
     @Inject
@@ -115,8 +121,38 @@ class ShareActivity : AppCompatActivity() {
     private var preparing = false
     private var preparedUris: List<Uri>? = null
     private var preparedMode: Mode? = null
+    private var style = ExportStyle.NONE
+    private var preparedStyle = ExportStyle.NONE
+    private var lut: CubeLut? = null
+    private var lutName: String? = null
     private var pending: Pending? = null
     private var targets: List<Target> = emptyList()
+
+    /** FR-51：用户自备 .cube，本地解析；只缓存一份到 filesDir/luts/active.cube。 */
+    private val lutLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@registerForActivityResult
+        runCatching {
+            val text = contentResolver.openInputStream(uri)?.use { input ->
+                input.bufferedReader().use { it.readText() }
+            } ?: error("无法读取文件")
+            require(text.length <= 5 * 1024 * 1024) { "文件超过 5MB" }
+            val parsed = CubeLut.parse(text) ?: error("不是有效的 .cube 3D LUT")
+            val dir = File(filesDir, "luts").apply { mkdirs() }
+            File(dir, "active.cube").writeText(text)
+            parsed
+        }.onSuccess { parsed ->
+            lut = parsed
+            lutName = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+                ?: "已导入 LUT"
+            settings.exportLutName = lutName
+            refreshLutUi()
+            preparedUris = null
+            if (mode == Mode.PREVIEW) startPrepare()
+            NlFeedback.show(this, "LUT 已导入：$lutName")
+        }.onFailure {
+            NlFeedback.show(this, "LUT 导入失败：${it.message ?: "格式不支持"}")
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -130,7 +166,7 @@ class ShareActivity : AppCompatActivity() {
             return
         }
         draft = loaded
-        mode = if (draft.hasCameraItems && draft.items.any { it.format == CameraFileFormat.JPEG }) {
+        mode = if (draft.items.any { it.format == CameraFileFormat.JPEG }) {
             Mode.PREVIEW
         } else {
             Mode.ORIGINAL
@@ -141,6 +177,10 @@ class ShareActivity : AppCompatActivity() {
         binding.tvSubtitle.text = "共 ${draft.count} 项 · " +
             if (draft.origin == ShareDraft.Origin.CAMERA) "相机相册" else "手机相册"
 
+        style = runCatching { ExportStyle.valueOf(settings.exportStyle) }
+            .getOrDefault(ExportStyle.NONE)
+        preparedStyle = style
+        loadCachedLut()
         setupQualityChips()
         renderThumbnails()
         renderTargets()
@@ -158,10 +198,10 @@ class ShareActivity : AppCompatActivity() {
     // ==================== 发送方式 ====================
 
     private fun setupQualityChips() {
-        val canPreview = draft.hasCameraItems && draft.items.any {
-            it.format == CameraFileFormat.JPEG
-        }
-        binding.groupQuality.visibility = if (canPreview || draft.hasCameraItems) View.VISIBLE else View.GONE
+        // 本地照片同样可以生成预览副本与出片样式（Exporter 的 exportPreviewFromUris 支持任意 URI）；
+        // 旧逻辑只在「有相机源」时给选项，导致本地照片永远用不到版式/LUT。
+        val canPreview = draft.items.any { it.format == CameraFileFormat.JPEG }
+        binding.groupQuality.visibility = if (canPreview) View.VISIBLE else View.GONE
         binding.chipPreview.isEnabled = canPreview
         binding.chipPreview.alpha = if (canPreview) 1f else 0.5f
         binding.chipPreview.setOnClickListener {
@@ -169,6 +209,59 @@ class ShareActivity : AppCompatActivity() {
         }
         binding.chipOriginal.setOnClickListener { switchMode(Mode.ORIGINAL) }
         if (!canPreview) mode = Mode.ORIGINAL
+        setupStyleChips()
+    }
+
+    /**
+     * 出片样式（FR-50/51）：只影响预览副本。切换即重算，避免继续分享旧样式的 URI。
+     */
+    private fun setupStyleChips() {
+        val chips = listOf(
+            binding.chipStyleNone to ExportStyle.NONE,
+            binding.chipStyleParam to ExportStyle.PARAM_BAR,
+            binding.chipStyleBorder to ExportStyle.WHITE_BORDER
+        )
+        chips.forEach { (chip, candidate) ->
+            chip.setOnClickListener {
+                if (style == candidate) return@setOnClickListener
+                style = candidate
+                settings.exportStyle = candidate.name
+                chips.forEach { (c, s) -> setChipSelected(c, s == style) }
+                preparedUris = null
+                preparedMode = null
+                if (mode == Mode.PREVIEW) startPrepare()
+            }
+        }
+        chips.forEach { (chip, s) -> setChipSelected(chip, s == style) }
+
+        binding.btnImportLut.setOnClickListener {
+            runCatching { lutLauncher.launch(arrayOf("*/*")) }
+                .onFailure { NlFeedback.show(this, "没有可用的文件选择器") }
+        }
+        binding.btnClearLut.setOnClickListener {
+            lut = null
+            lutName = null
+            settings.exportLutName = null
+            File(filesDir, "luts/active.cube").delete()
+            refreshLutUi()
+            preparedUris = null
+            if (mode == Mode.PREVIEW) startPrepare()
+            NlFeedback.show(this, "已清除 LUT")
+        }
+        refreshLutUi()
+    }
+
+    private fun loadCachedLut() {
+        val f = File(filesDir, "luts/active.cube")
+        if (!f.isFile) return
+        lut = runCatching { CubeLut.parse(f.readText()) }.getOrNull()
+        lutName = settings.exportLutName ?: "已导入 LUT"
+    }
+
+    private fun refreshLutUi() {
+        binding.tvLutName.text = lut?.let { lutName ?: "已导入 LUT" } ?: "未导入（可选）"
+        binding.btnClearLut.visibility = if (lut != null) View.VISIBLE else View.GONE
+        binding.btnImportLut.text = if (lut != null) "更换 LUT" else "导入 LUT"
     }
 
     private fun switchMode(next: Mode) {
@@ -184,6 +277,7 @@ class ShareActivity : AppCompatActivity() {
         val preview = mode == Mode.PREVIEW
         setChipSelected(binding.chipPreview, preview)
         setChipSelected(binding.chipOriginal, !preview)
+        binding.groupStyle.visibility = if (preview) View.VISIBLE else View.GONE
         binding.tvQualityNote.text = when {
             preview && settings.shareKeepGps ->
                 "预览副本：长边 2048 · 保留位置信息（设置中已开启「分享副本保留 GPS」）"
@@ -298,6 +392,7 @@ class ShareActivity : AppCompatActivity() {
             binding.prepareBox.visibility = View.GONE
             preparedUris = outcome.uris.takeIf { it.isNotEmpty() }
             preparedMode = mode
+            preparedStyle = style
             renderShareNote(outcome)
             if (preparedUris != null) {
                 renderThumbnails(preparedUris)
@@ -318,6 +413,13 @@ class ShareActivity : AppCompatActivity() {
         val skipped = mutableListOf<String>()
         val failed = mutableListOf<String>()
         val failures = mutableListOf<String>()
+        var gpsMissing = 0
+        var gpsUnreadable = 0
+
+        fun recordGps(result: PreviewShareExporter.ExportResult) {
+            gpsMissing += result.gpsMissing.size
+            gpsUnreadable += result.gpsUnreadable.size
+        }
 
         draft.items.forEachIndexed { index, item ->
             binding.tvPrepare.text = "正在准备 ${index + 1}/${draft.count} · ${item.fileName}"
@@ -329,15 +431,22 @@ class ShareActivity : AppCompatActivity() {
                     }
                     val local = resolveLocalUri(item)
                     val result = if (local != null) {
-                        shareExporter.exportPreviewFromUris(listOf(local to item.fileName)) { _, _ -> }
+                        shareExporter.exportPreviewFromUris(
+                            listOf(local to item.fileName),
+                            PreviewShareExporter.ExportOptions(style = style, lut = lut)
+                        ) { _, _ -> }
                     } else {
                         val file = item.cameraFile
                             ?: throw IllegalStateException("没有可用的原图")
                         if (!transferManager.hasActiveSession()) {
                             throw IllegalStateException("尚未下载且相机未连接")
                         }
-                        shareExporter.export(listOf(file)) { _, _ -> }
+                        shareExporter.export(
+                            listOf(file),
+                            PreviewShareExporter.ExportOptions(style = style, lut = lut)
+                        ) { _, _ -> }
                     }
+                    recordGps(result)
                     val uri = result.uris.firstOrNull()
                         ?: throw IllegalStateException(result.failed.firstOrNull() ?: "副本生成失败")
                     uris.add(uri)
@@ -363,7 +472,7 @@ class ShareActivity : AppCompatActivity() {
             }
             binding.progressPrepare.progress = index + 1
         }
-        return PrepareOutcome(uris, skipped, failed, failures)
+        return PrepareOutcome(uris, skipped, failed, failures, gpsMissing, gpsUnreadable)
     }
 
     private suspend fun resolveLocalUri(item: ShareDraft.ShareItem): Uri? {
@@ -392,6 +501,13 @@ class ShareActivity : AppCompatActivity() {
                 }
             )
         }
+        // FR-08b：位置信息只提示，不阻断分享；「读不出」不许说成「没有」
+        if (outcome.gpsMissing > 0) {
+            lines.add("${outcome.gpsMissing} 项源图没有位置信息（相机未写入 GPS）")
+        }
+        if (outcome.gpsUnreadable > 0) {
+            lines.add("${outcome.gpsUnreadable} 项位置信息读不出（EXIF 异常，未重复写入）")
+        }
         binding.tvNote.text = lines.joinToString("\n")
         binding.tvNote.visibility = View.VISIBLE
     }
@@ -400,7 +516,7 @@ class ShareActivity : AppCompatActivity() {
 
     private fun requestShare(target: Target?) {
         val ready = preparedUris
-        if (ready != null && preparedMode == mode) {
+        if (ready != null && preparedMode == mode && preparedStyle == style) {
             if (target != null) launchShare(target) else launchShare(null)
             return
         }

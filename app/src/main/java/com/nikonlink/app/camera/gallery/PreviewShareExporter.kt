@@ -6,6 +6,9 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.core.content.FileProvider
 import androidx.exifinterface.media.ExifInterface
+import com.nikonlink.app.camera.gallery.export.CubeLut
+import com.nikonlink.app.camera.gallery.export.ExportFrame
+import com.nikonlink.app.camera.gallery.export.ExportStyle
 import com.nikonlink.app.shared.common.AppSettings
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -62,11 +65,32 @@ class PreviewShareExporter @Inject constructor(
         )
     }
 
+    /**
+     * 出片选项（PRD FR-50/51）：样式与 LUT 都可为空。
+     * [isPlain] 为真时走原有路径，输出与 v3.4.5 逐字节一致（回退判据）。
+     */
+    data class ExportOptions(
+        val style: ExportStyle = ExportStyle.NONE,
+        val lut: CubeLut? = null
+    ) {
+        val isPlain: Boolean get() = style == ExportStyle.NONE && lut == null
+    }
+
+    /** 源图位置信息三态（PRD FR-08b）：已有 / 缺失 / 读不出。 */
+    enum class GpsPresence { EXISTING, MISSING, UNREADABLE }
+
+    /** 单张预览副本：文件 + 源图位置状态（用于分享页汇总提示）。 */
+    data class PreviewCopy(val file: File, val gps: GpsPresence)
+
     /** 批量导出结果：uris 可直接进分享面板；skipped/failed 供 UI 汇总提示 */
     data class ExportResult(
         val uris: List<Uri>,
         val skipped: List<String>,
-        val failed: List<String>
+        val failed: List<String>,
+        /** 源图没有 GPS 的文件（不阻断导出，只在分享页提示） */
+        val gpsMissing: List<String> = emptyList(),
+        /** 有 GPS 标签但解析不出的文件（EXIF 异常，同样只提示） */
+        val gpsUnreadable: List<String> = emptyList()
     ) {
         val isSuccess: Boolean get() = uris.isNotEmpty()
     }
@@ -78,10 +102,16 @@ class PreviewShareExporter @Inject constructor(
      * 批量导出预览副本。逐张串行（内存可控），进度回调 (已完成, 总数)。
      * RAW/视频调用方应先行过滤（[supportsPreviewCopy]），漏进来的记入 skipped。
      */
-    suspend fun export(files: List<CameraFile>, onProgress: (Int, Int) -> Unit): ExportResult {
+    suspend fun export(
+        files: List<CameraFile>,
+        options: ExportOptions = ExportOptions(),
+        onProgress: (Int, Int) -> Unit
+    ): ExportResult {
         val uris = mutableListOf<Uri>()
         val skipped = mutableListOf<String>()
         val failed = mutableListOf<String>()
+        val gpsMissing = mutableListOf<String>()
+        val gpsUnreadable = mutableListOf<String>()
         val shareDir = File(context.cacheDir, SHARE_SUB_DIR).apply { mkdirs() }
 
         withContext(Dispatchers.IO) {
@@ -93,10 +123,15 @@ class PreviewShareExporter @Inject constructor(
                     }
                     val source = downloadToCache(file, shareDir)
                         ?: throw IllegalStateException("下载原图到缓存失败")
-                    val copy = buildPreviewCopy(source, file.fileName, shareDir)
+                    val copy = buildPreviewCopy(source, file.fileName, shareDir, options)
                         ?: throw IllegalStateException("副本生成失败")
-                    uris.add(fileProviderUri(copy))
-                    source.takeIf { it !== copy }?.delete()
+                    uris.add(fileProviderUri(copy.file))
+                    when (copy.gps) {
+                        GpsPresence.MISSING -> gpsMissing.add(file.fileName)
+                        GpsPresence.UNREADABLE -> gpsUnreadable.add(file.fileName)
+                        GpsPresence.EXISTING -> Unit
+                    }
+                    source.takeIf { it !== copy.file }?.delete()
                 }.onFailure { e ->
                     Timber.tag(TAG).w(e, "Preview copy failed: ${file.fileName}")
                     failed.add(file.fileName)
@@ -104,7 +139,7 @@ class PreviewShareExporter @Inject constructor(
                 onProgress(index + 1, files.size)
             }
         }
-        return ExportResult(uris, skipped, failed)
+        return ExportResult(uris, skipped, failed, gpsMissing, gpsUnreadable)
     }
 
     /**
@@ -115,11 +150,14 @@ class PreviewShareExporter @Inject constructor(
      */
     suspend fun exportPreviewFromUris(
         items: List<Pair<Uri, String>>,
+        options: ExportOptions = ExportOptions(),
         onProgress: (Int, Int) -> Unit
     ): ExportResult {
         val uris = mutableListOf<Uri>()
         val skipped = mutableListOf<String>()
         val failed = mutableListOf<String>()
+        val gpsMissing = mutableListOf<String>()
+        val gpsUnreadable = mutableListOf<String>()
         val shareDir = File(context.cacheDir, SHARE_SUB_DIR).apply { mkdirs() }
 
         withContext(Dispatchers.IO) {
@@ -139,10 +177,15 @@ class PreviewShareExporter @Inject constructor(
                         source.delete()
                         throw IllegalStateException("读取本地图片失败")
                     }
-                    val copy = buildPreviewCopy(source, safeName, shareDir)
+                    val copy = buildPreviewCopy(source, safeName, shareDir, options)
                         ?: throw IllegalStateException("副本生成失败")
                     source.delete()
-                    uris.add(fileProviderUri(copy))
+                    uris.add(fileProviderUri(copy.file))
+                    when (copy.gps) {
+                        GpsPresence.MISSING -> gpsMissing.add(displayName)
+                        GpsPresence.UNREADABLE -> gpsUnreadable.add(displayName)
+                        GpsPresence.EXISTING -> Unit
+                    }
                 }.onFailure { e ->
                     Timber.tag(TAG).w(e, "Preview copy from URI failed: $displayName")
                     failed.add(displayName)
@@ -150,7 +193,7 @@ class PreviewShareExporter @Inject constructor(
                 onProgress(index + 1, items.size)
             }
         }
-        return ExportResult(uris, skipped, failed)
+        return ExportResult(uris, skipped, failed, gpsMissing, gpsUnreadable)
     }
 
     /**
@@ -204,7 +247,12 @@ class PreviewShareExporter @Inject constructor(
     /**
      * 重编码预览副本：解码 → 采样缩放 → 长边 ≤ 2048 → JPEG 90 → 回写参数 EXIF（默认无 GPS）。
      */
-    private fun buildPreviewCopy(source: File, displayName: String, shareDir: File): File? {
+    private fun buildPreviewCopy(
+        source: File,
+        displayName: String,
+        shareDir: File,
+        options: ExportOptions
+    ): PreviewCopy? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(source.absolutePath, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
@@ -221,6 +269,10 @@ class PreviewShareExporter @Inject constructor(
         val scaled = downscale(bitmap)
         if (scaled !== bitmap) bitmap.recycle()
 
+        // 出片：LUT → 版式。任一步失败都回退到上一步的位图，不让整次导出失败。
+        val styled = applyStyle(scaled, options, source)
+        if (styled !== scaled) scaled.recycle()
+
         val baseName = displayName.substringAfterLast('/').substringBeforeLast('.')
             .ifBlank { "image" }
         var output = File(shareDir, "${baseName}_preview.jpg")
@@ -230,11 +282,40 @@ class PreviewShareExporter @Inject constructor(
         }
         val keptGps = settings.shareKeepGps
         val ok = output.outputStream().use { out ->
-            scaled.compress(Bitmap.CompressFormat.JPEG, PREVIEW_JPEG_QUALITY, out)
+            styled.compress(Bitmap.CompressFormat.JPEG, PREVIEW_JPEG_QUALITY, out)
         } && output.length() > 0
-        scaled.recycle()
-        if (ok) copyExif(source, output, keptGps) else output.delete()
-        return if (ok) output else null
+        styled.recycle()
+        val gps = if (ok) copyExif(source, output, keptGps) else GpsPresence.UNREADABLE
+        if (!ok) output.delete()
+        return if (ok) PreviewCopy(output, gps) else null
+    }
+
+    /**
+     * 应用出片选项：先 LUT、后版式。每一步都 runCatching ——
+     * 用户导入的 .cube 可能损坏、EXIF 可能读不出，这些都不该让「分享」整单失败。
+     */
+    private fun applyStyle(src: Bitmap, options: ExportOptions, sourceFile: File): Bitmap {
+        if (options.isPlain) return src
+        var current = src
+
+        options.lut?.let { lut ->
+            val filtered = runCatching { lut.apply(current) }.getOrNull()
+            if (filtered != null && filtered !== current) {
+                current.recycle()
+                current = filtered
+            }
+        }
+
+        if (options.style != ExportStyle.NONE) {
+            val framed = runCatching {
+                ExportFrame.apply(current, options.style, ExportFrame.readExif(sourceFile))
+            }.getOrNull()
+            if (framed != null && framed !== current) {
+                current.recycle()
+                current = framed
+            }
+        }
+        return current
     }
 
     private fun downscale(bitmap: Bitmap): Bitmap {
@@ -250,20 +331,26 @@ class PreviewShareExporter @Inject constructor(
      * 拍摄参数 EXIF 回写到副本文件（文件路径构造才支持 saveAttributes）；
      * GPS 仅在用户显式开启「分享保留 GPS」时保留，默认剥离。
      */
-    private fun copyExif(source: File, target: File, keepGps: Boolean) {
-        runCatching {
+    private fun copyExif(source: File, target: File, keepGps: Boolean): GpsPresence {
+        return runCatching {
             val src = source.inputStream().use { ExifInterface(it) }
             val dst = ExifInterface(target.absolutePath)
             EXIF_COPY_TAGS.forEach { tag ->
                 src.getAttribute(tag)?.let { dst.setAttribute(tag, it) }
             }
+            val hasLat = src.getAttribute(ExifInterface.TAG_GPS_LATITUDE) != null
+            val hasLon = src.getAttribute(ExifInterface.TAG_GPS_LONGITUDE) != null
+            val latLong = src.latLong
+            // 先读源图状态，再决定是否写入：关闭「分享保留 GPS」不影响三态统计
+            val presence = GpsMarker.classify(hasLat, hasLon, latLong != null)
             if (keepGps) {
-                src.latLong?.let { (lat, lon) -> dst.setLatLong(lat, lon) }
+                latLong?.let { (lat, lon) -> dst.setLatLong(lat, lon) }
             }
             dst.saveAttributes()
+            presence
         }.onFailure { e ->
             Timber.tag(TAG).w(e, "EXIF copy failed for ${source.name}")
-        }
+        }.getOrDefault(GpsPresence.UNREADABLE)
     }
 
     private fun fileProviderUri(file: File): Uri =
