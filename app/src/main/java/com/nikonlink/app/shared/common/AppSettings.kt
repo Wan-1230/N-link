@@ -190,6 +190,19 @@ class AppSettings @Inject constructor(
         set(value) = prefs.edit().putBoolean("share_keep_gps", value).apply()
 
     /**
+     * 分享出片样式（FR-50）：`NONE` / `PARAM_BAR` / `WHITE_BORDER`。
+     * 只影响预览副本，原图始终按原始文件分享；记住上次选择。
+     */
+    var exportStyle: String
+        get() = prefs.getString("export_style", "NONE") ?: "NONE"
+        set(value) = prefs.edit().putString("export_style", value).apply()
+
+    /** 已导入 LUT 的显示名（缓存固定为 `filesDir/luts/active.cube`）；null = 未导入 */
+    var exportLutName: String?
+        get() = prefs.getString("export_lut_name", null)
+        set(value) = prefs.edit().putString("export_lut_name", value).apply()
+
+    /**
      * 向相机发送手机位置（默认关）。
      *
      * 与 [shareKeepGps] 是两条互不相干的链路：
