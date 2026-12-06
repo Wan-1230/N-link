@@ -16,16 +16,30 @@ import javax.inject.Singleton
 @Singleton
 class BaselineMetrics @Inject constructor(
     private val eventLogger: AppEventLogger
-) {
+) : ConnEventTap.Sink {
+
+    init {
+        // BK-05：接住日志侧的 5 类连接事件。单例构造一次，之后只读转发、不落盘。
+        ConnEventTap.install(this)
+    }
+
     companion object {
         /** 百分位的样本上限：超出即丢弃最旧，保证内存与导出文本都有界。 */
         const val CONN_LIMIT = 200
         const val TRANSFER_LIMIT = 500
 
+        /** BK-05：连接域事件窗口。与连接样本同量级，避免导出文本过长。 */
+        const val CONN_EVENT_LIMIT = 200
+
         /** 监看取帧的目标间隔：`LiveViewManager` 的帧间隔直接引用本常量，二者不会漂移。口径见文档 §3。 */
         const val LV_TARGET_INTERVAL_MS = 66L
 
         private const val MB = 1024.0 * 1024.0
+
+        // BK-05 脱敏白名单：导出文本里只可能出现这些键
+        private val NET_REQ_KEYS = setOf("caps", "registered", "timeout", "hold", "reuse")
+        private val LINK_STATE_KEYS = setOf("reason", "ev_silence_ms", "cmd_idle_ms", "missed", "bulk")
+        private val PTP_TX_KEYS = setOf("op", "code")
     }
 
     data class ConnSample(
@@ -48,8 +62,19 @@ class BaselineMetrics @Inject constructor(
         val outcome: String
     )
 
+    /**
+     * BK-05：连接域事件样本。只存**脱敏后**的字段（见 [sanitize]），
+     * 原样字段（网卡地址、SSID/BSSID）不进入内存，也不会进导出文本。
+     */
+    data class ConnEventSample(
+        val kind: String,
+        val detail: Map<String, String>,
+        val atMs: Long
+    )
+
     private val connSamples = ArrayDeque<ConnSample>()
     private val transferSamples = ArrayDeque<TransferSample>()
+    private val connEvents = ArrayDeque<ConnEventSample>()
 
     // 监看计数只在取帧协程里自增，但导出在主线程读 —— 给可见性而不是给原子性
     @Volatile private var lvRounds = 0L
@@ -91,6 +116,27 @@ class BaselineMetrics @Inject constructor(
             "ms" to sample.elapsedMs,
             "mbps" to mbps(sample),
             "outcome" to sample.outcome
+        )
+    }
+
+    /**
+     * BK-05：连接域事件入口。由 [ConnEventTap] 从日志写入侧转发，不主动采集。
+     *
+     * 只保留白名单字段：`sta_ifaces` 的网卡地址只折算成条数；`wlan_drop` 的 fields
+     * 已是「键名 + 长度/数值」的脱敏串。原始字段在这一层就被丢弃，导出文本无从泄露。
+     */
+    override fun onConnEvent(kind: String, detail: Map<String, String>) {
+        // 双保险：Tap 已过滤一次，这里再拦一次，防止有人直接调 onConnEvent 塞进无关事件
+        if (!ConnEventTap.isWatched(kind)) return
+        val safe = sanitize(kind, detail)
+        synchronized(connEvents) {
+            connEvents.addLast(ConnEventSample(kind, safe, System.currentTimeMillis()))
+            while (connEvents.size > CONN_EVENT_LIMIT) connEvents.removeFirst()
+        }
+        eventLogger.event(
+            "metric_event",
+            "kind" to kind,
+            "detail" to safe.entries.joinToString(",") { "${it.key}=${it.value}" }
         )
     }
 
@@ -165,6 +211,8 @@ class BaselineMetrics @Inject constructor(
         appendTransferSection()
         appendLine()
         appendLvSection()
+        appendLine()
+        appendConnEventSection()
     }
 
     private fun StringBuilder.appendConnSection() {
@@ -244,6 +292,42 @@ class BaselineMetrics @Inject constructor(
         // 真机上出现过 frames==rounds 而超轮 21.7% 的情况：帧一张没丢，是每一轮取帧
         // 本身就超过了 66ms。所以这里叫"超轮率"，不叫掉帧率 —— 名字骗人比数字难看更糟。
         appendLine("  超轮率=${fmt(lvDropRate())}%（该轮取帧耗时 ≥${LV_TARGET_INTERVAL_MS}ms 的比例，帧没丢也算在内）")
+    }
+
+    /**
+     * BK-05：5 类连接事件的分组计数 + 每类最近一条。
+     * 不打印原始网卡地址/SSID：那些字段在 [sanitize] 里已经折算或丢弃。
+     */
+    private fun StringBuilder.appendConnEventSection() {
+        val samples = synchronized(connEvents) { connEvents.toList() }
+        appendLine("【连接事件】共 n=${samples.size}（BK-05：net_req / sta_ifaces / wlan_drop / link_state / ptp_tx）")
+        if (samples.isEmpty()) {
+            appendLine("  无样本（未处于 STA 链路，或对应诊断闸门未开）")
+            return
+        }
+        samples.groupBy { it.kind }.forEach { (kind, list) ->
+            val detail = list.last().detail.entries.joinToString(" ") { "${it.key}=${it.value}" }
+            appendLine("  $kind×${list.size}：$detail")
+        }
+    }
+
+    /**
+     * 脱敏白名单：导出只可能出现这些键。
+     * - `sta_ifaces` 的 `ifaces` 是逗号分隔的地址串，只折算成条数；
+     * - `wlan_drop` 的 fields 由 WifiDropReasonWatcher 生成，非数值串只落键名与长度；
+     * - `ptp_tx` 不带 txId（纯噪音），只留 opcode 与响应码。
+     */
+    private fun sanitize(kind: String, detail: Map<String, String>): Map<String, String> = when (kind) {
+        "net_req" -> detail.filterKeys { it in NET_REQ_KEYS }
+        "sta_ifaces" -> buildMap {
+            detail["gen"]?.let { put("gen", it) }
+            detail["s"]?.let { put("s", it) }
+            put("ifaces", detail["ifaces"]?.split(',')?.count { it.isNotBlank() }?.toString() ?: "0")
+        }
+        "wlan_drop" -> mapOf("fields" to (detail["fields"]?.take(120) ?: "none"))
+        "link_state" -> detail.filterKeys { it in LINK_STATE_KEYS }
+        "ptp_tx" -> detail.filterKeys { it in PTP_TX_KEYS }
+        else -> emptyMap()
     }
 
     private fun distribution(labels: List<String>, total: Int): String =

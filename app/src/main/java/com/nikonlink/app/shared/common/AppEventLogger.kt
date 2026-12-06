@@ -1,6 +1,7 @@
 package com.nikonlink.app.shared.common
 
 import android.content.Context
+import com.nikonlink.app.shared.metrics.ConnEventTap
 import dagger.hilt.android.qualifiers.ApplicationContext
 import timber.log.Timber
 import java.io.File
@@ -73,6 +74,9 @@ class AppEventLogger @Inject constructor(
             }
         }
         val line = "$ts $phase$body"
+        // BK-05：连接域 5 类事件旁路给指标层。未安装 sink 时只有一次 Set 查询，
+        // 不落盘、不改连接行为；放在写盘之前，保证写盘失败也不丢统计。
+        ConnEventTap.publish(phase, pairs)
         Timber.tag(TAG).i(line)
         synchronized(writerLock) {
             if (phase in NEVER_MERGE) {

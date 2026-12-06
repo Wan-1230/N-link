@@ -137,13 +137,22 @@ class SettingsFragment : Fragment(), GlassInsetAware {
         if (uri == null) return@registerForActivityResult
         runCatching {
             val packed = eventLogger.packLogsForExport() ?: return@registerForActivityResult
+            // BK-26：诊断摘要读一次打包文本（≤1.5MB，用户主动导出，非热路径）。
+            // 失败不影响导出本身：摘要只是结论层，原始日志仍是完整证据。
+            val diagnostic = runCatching {
+                com.nikonlink.app.shared.metrics.DiagnosticSummary.summarize(packed.readText())
+            }.getOrElse {
+                "===== 诊断摘要（本地规则，不上传）=====\n摘要生成失败：${it.javaClass.simpleName}\n"
+            }
             requireContext().contentResolver.openOutputStream(uri)?.use { out ->
-                // 顺序固定：声明 → 基线 → 原始日志。声明必须在最前面，用户自己打开也能先看到边界
+                // 顺序固定：声明 → 基线 → 诊断摘要 → 原始日志。
+                // 声明在最前面，用户自己打开也能先看到边界；摘要放在原始日志前，先给结论。
                 out.write(
                     com.nikonlink.app.shared.privacy.DiagnosticsDisclosure
                         .text(settings.dataHandoffs()).toByteArray()
                 )
                 out.write(baselineMetrics.render().toByteArray())
+                out.write(diagnostic.toByteArray())
                 packed.inputStream().use { it.copyTo(out) }
             }
             NlGlass.dialog(requireContext())
@@ -546,8 +555,9 @@ class SettingsFragment : Fragment(), GlassInsetAware {
      *    - EVENT_SILENCE_HOLD（FR-04）：传输期容忍 event 静默，真机数据不足；
      *    - GIVEUP_FLOOR（FR-22）：120s 下限救过"慢相机"，也与蜂窝黑洞空转有过纠葛
      *      （黑洞已由 no_camera_subnet 快速收口接管），保留二分能力；
-     *    - PROTECT_SELECT / TONE_TOOLS / RAW_PAIR：默认关的功能实验，均未全量验收
-     *      （「已保护」的文案测试当前还是红的）。
+     *    - PROTECT_SELECT / RAW_PAIR：默认关的功能实验，均未全量验收
+     *      （「已保护」的文案测试当前还是红的）；
+     *    - TONE_TOOLS 已于 2026-12-04 由用户拍板默认开，此处保留开关仅用于回退二分。
      */
     private fun setupLabFlags() {
         if (!BuildConfig.DEBUG) return
@@ -616,7 +626,7 @@ class SettingsFragment : Fragment(), GlassInsetAware {
                 { UiFlags.set(c, UiFlags.PROTECT_SELECT, it) }
             ),
             LabFlag(
-                UiFlags.TONE_TOOLS, "影调工具·伪彩/波形（FR-13，默认关）",
+                UiFlags.TONE_TOOLS, "影调工具·伪彩/波形（FR-13，默认开）",
                 { UiFlags.toneToolsEnabled(c) },
                 { UiFlags.set(c, UiFlags.TONE_TOOLS, it) }
             ),
