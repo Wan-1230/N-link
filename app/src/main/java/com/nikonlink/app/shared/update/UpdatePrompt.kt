@@ -41,6 +41,15 @@ object UpdatePrompt {
                 if (isNotEmpty()) append("\n")
                 append("（无法自动判断版本高低，请到发布页确认后再更新）")
             }
+            // BK-25：可选标记。不写时这一行不出现，弹窗与旧版逐字一致。
+            result.sha256?.let {
+                if (isNotEmpty()) append("\n")
+                append("SHA-256：").append(it.take(16)).append("…（完整值见发布页，可核对下载文件）")
+            }
+            if (result.forceUpdate) {
+                if (isNotEmpty()) append("\n")
+                append("此版本为强制更新。")
+            }
         }
         view.findViewById<TextView>(R.id.tvUpdateMeta).apply {
             text = meta
@@ -54,6 +63,11 @@ object UpdatePrompt {
             .setView(view)
             .create()
         dialog.setOnDismissListener { showing = false }
+        if (result.forceUpdate) {
+            // 强制更新：不可取消、隐藏「稍后」；下载入口与「查看完整日志」保留
+            dialog.setCancelable(false)
+            view.findViewById<Button>(R.id.btnLater).visibility = View.GONE
+        }
 
         // 夸克通道：视觉主导位（全宽黑底主按钮），打开分享页
         view.findViewById<Button>(R.id.btnUpdateQuark).apply {

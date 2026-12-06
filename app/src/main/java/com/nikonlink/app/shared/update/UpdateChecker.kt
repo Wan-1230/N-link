@@ -70,7 +70,11 @@ sealed class UpdateResult {
         /** 百度网盘下载链接（统一网盘镜像解析结果，无标记为 null） */
         val baiduUrl: String? = null,
         /** 百度提取码（内嵌于 ?pwd=，无标记为 null） */
-        val baiduCode: String? = null
+        val baiduCode: String? = null,
+        /** 发布页声明的 APK SHA-256（body 标记，无标记为 null；只展示，不下载校验） */
+        val sha256: String? = null,
+        /** 强制更新（body 标记，无标记为 false）；为真时弹窗不可取消、隐藏「稍后」 */
+        val forceUpdate: Boolean = false
     ) : UpdateResult()
 
     data class Failed(val reason: FailReason) : UpdateResult()
@@ -181,6 +185,8 @@ class UpdateChecker @Inject constructor(
                     "action" to "available",
                     "tag" to result.versionLabel,
                     "unknown" to result.versionUnknown,
+                    "sha" to (result.sha256 != null),
+                    "force" to result.forceUpdate,
                     "cost_ms" to cost
                 )
 
@@ -237,6 +243,10 @@ class UpdateChecker @Inject constructor(
             url to code
         }
 
+        // BK-25：可选标记。不写 → null/false，弹窗与旧版逐字一致。
+        val sha256 = UpdateMarker.sha256(fullBody)
+        val forceUpdate = UpdateMarker.forceUpdate(fullBody)
+
         return UpdateResult.Available(
             versionLabel = versionLabel,
             notes = notes,
@@ -247,7 +257,9 @@ class UpdateChecker @Inject constructor(
             quarkUrl = quark?.url,
             quarkCode = quark?.code,
             baiduUrl = baidu?.first,
-            baiduCode = baidu?.second
+            baiduCode = baidu?.second,
+            sha256 = sha256,
+            forceUpdate = forceUpdate
         )
     }
 
