@@ -129,6 +129,9 @@ object UiFlags {
     /** FR-85：传输 ↔ 监看互斥/让路策略 */
     const val TRANSFER_LV_POLICY = "v41_transfer_lv_policy"
 
+    /** FR-82：自适应分块（按实测吞吐升降档；关 = 固定 4M/8M + 失败减半） */
+    const val ADAPTIVE_CHUNK = "v41_adaptive_chunk"
+
     private val DEFAULTS = mapOf(
         CLASSIC to false,
         REDUCE_TRANSPARENCY to false,
@@ -151,6 +154,7 @@ object UiFlags {
         BATCH_EXPORT to false,
         PROGRESSIVE_HEADER to false,
         TRANSFER_LV_POLICY to false,
+        ADAPTIVE_CHUNK to false,
     )
 
     /**
@@ -340,6 +344,7 @@ object UiFlags {
     fun batchExportEnabled(c: Context): Boolean = get(c, BATCH_EXPORT)
     fun progressiveHeaderEnabled(c: Context): Boolean = get(c, PROGRESSIVE_HEADER)
     fun transferLvPolicyEnabled(c: Context): Boolean = get(c, TRANSFER_LV_POLICY)
+    fun adaptiveChunkEnabled(c: Context): Boolean = get(c, ADAPTIVE_CHUNK)
 
     /** 折射只在"真的采了背景"的面才有意义 */
     fun lensEnabled(c: Context): Boolean = blurEnabled(c) && get(c, LENS)

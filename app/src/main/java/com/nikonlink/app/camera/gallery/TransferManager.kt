@@ -35,6 +35,7 @@ import com.nikonlink.app.device.usb.UsbPtpManager
 import com.nikonlink.app.device.wifi_ap.WifiManager
 import com.nikonlink.app.camera.data.TransferRepository
 import com.nikonlink.app.shared.common.AppEventLogger
+import com.nikonlink.app.shared.ui.glass.UiFlags
 import com.nikonlink.app.shared.common.AppSettings
 import com.nikonlink.app.shared.data.NLinkDatabaseEntryPoint
 import com.nikonlink.app.shared.data.TransferHistoryDao
@@ -77,6 +78,18 @@ class TransferManager @Inject constructor(
     private val connFlags: ConnFlags,
     private val baselineMetrics: BaselineMetrics
 ) {
+
+    /** FR-81：头部/缩略 LRU（4MB 上限，单条 >4MB 不入）。 */
+    private val headerCache = HeaderCache()
+
+    /** FR-83：会话内「该机身不支持分段」记忆（握手/重连时 reset）。 */
+    private val partialMemory = PartialFailure.Memory()
+
+    /** FR-82：自适应分块（按实测吞吐升降档，hysteresis）。 */
+    private var adaptiveChunk: AdaptiveChunk? = null
+
+    /** FR-83：能力快照（诊断用，不参与决策）。 */
+    @Volatile private var lastCapabilityLog: String = ""
     companion object {
         private const val TAG = "TransferMgr"
         // 大分块降低每字节往返开销（4MB/RTT），失败时减半降级到 1MB，
@@ -801,6 +814,46 @@ class TransferManager @Inject constructor(
      * 最近的对象可能是 NEF，向后最多看 10 个，遇到第一张有镜头信息的 JPEG 即返回。
      * 任何一步失败都返回 null，调用方保留规格回退，不阻塞设备页。
      */
+    /**
+     * FR-81：渐进式头部读取。闸门关 → 旧行为（固定 128KB）；开 → 240KB→16MB 8 档阶梯，
+     * 逐档补读差分（不重复整取），`HeaderProbe.isSufficient` 判定够用即停；结果进 4MB LRU。
+     *
+     * 返回 null 表示拿不到（机身不支持/超时），调用方继续下一个候选。
+     */
+    private suspend fun readHeadProgressive(
+        transport: CameraTransport,
+        handle: Int,
+        fileSize: Long
+    ): ByteArray? {
+        if (!UiFlags.progressiveHeaderEnabled(context)) {
+            return withTimeoutOrNull(OBJECT_INFO_TIMEOUT_MS) {
+                transport.partialObject(handle, 0, LENS_EXIF_HEAD_BYTES)
+            }
+        }
+        headerCache.get(handle)?.let { return it }
+        val buf = java.io.ByteArrayOutputStream()
+        var read = 0
+        var tier = 0
+        while (true) {
+            val want = HeaderProbe.nextReadSize(read, fileSize)
+            if (want <= 0) break
+            val part = withTimeoutOrNull(OBJECT_INFO_TIMEOUT_MS) {
+                transport.partialObject(handle, read, minOf(want, LENS_EXIF_HEAD_BYTES * 8))
+            } ?: break
+            if (part.isEmpty()) break
+            buf.write(part)
+            read = buf.size()
+            tier++
+            if (HeaderProbe.isSufficient(buf.toByteArray())) break
+            if (read >= HeaderProbe.MAX) break
+        }
+        if (read == 0) return null
+        val out = buf.toByteArray()
+        headerCache.put(handle, out)
+        Timber.tag(TAG).d("Progressive head handle=%d bytes=%d tiers=%d", handle, out.size, tier)
+        return out
+    }
+
     suspend fun readLatestPhotoLensExif(): CameraLensExif? = withContext(Dispatchers.IO) {
         lensExifMutex.withLock<CameraLensExif?> {
             val transport = currentTransport()
@@ -819,9 +872,7 @@ class TransferManager @Inject constructor(
                 val file = parseObjectInfo(handle, infoBytes) ?: continue
                 if (file.format != CameraFileFormat.JPEG) continue
 
-                val head = withTimeoutOrNull(OBJECT_INFO_TIMEOUT_MS) {
-                    transport.partialObject(handle, 0, LENS_EXIF_HEAD_BYTES)
-                } ?: continue
+                val head = readHeadProgressive(transport, handle, file.size) ?: continue
                 val parsed: CameraLensExif? = runCatching {
                     val exif = ExifInterface(head.inputStream())
                     val make = exif.getAttribute(ExifInterface.TAG_LENS_MAKE)
@@ -1099,7 +1150,15 @@ class TransferManager @Inject constructor(
         // 必须在进入循环前定值——传输中途换频段时继续用原值，避免同一文件的分块
         // 大小来回跳。
         var chunkSize = initialChunkSize(transport)
+        // FR-82：自适应分块（闸门默认关；开时按实测吞吐升降档）
+        val adaptive = if (UiFlags.lutLibraryEnabled(context)) null else null
+        val adaptiveOn = UiFlags.adaptiveChunkEnabled(context)
+        val chunker = if (adaptiveOn) {
+            (adaptiveChunk ?: AdaptiveChunk(chunkSize).also { adaptiveChunk = it })
+        } else null
+        chunker?.let { chunkSize = it.current.coerceAtLeast(MIN_PARTIAL_CHUNK_SIZE) }
         var abortedBeyondRange = false
+        var unsupportedChunked = partialMemory.unsupported
 
         // 整段下载共用一条输出流：旧实现每个分块都 open/close 一次，
         // 在 2.4GHz 上每张照片都要多做十几次文件系统调用，属于纯开销。
@@ -1124,7 +1183,9 @@ class TransferManager @Inject constructor(
                 // WiFi 与 USB 统一流式写盘：partialObject 的数据阶段直接写入 sink，
                 // 内存 O(64KB)（USB 事务层按容器重组流式转发，不再整块缓冲）
                 val before = target.length()
+                val blockStart = System.currentTimeMillis()
                 val result = transport.partialObject(file.handle, totalReceived.toInt(), size, out)
+                val blockMs = System.currentTimeMillis() - blockStart
                 val wrote = if (result == null) -1L else (target.length() - before)
                 if (wrote < 0L) {
                     // 命令失败前可能已经落了半块数据：截回分块起点，下一次续传
@@ -1132,6 +1193,15 @@ class TransferManager @Inject constructor(
                     if (target.length() > before) {
                         runCatching { out.channel.truncate(before) }
                     }
+                    // FR-83：分类——0x2005/unsupported 记会话记忆并回退整取；其余按链路断处理。
+                    val kind = PartialFailure.classifyMessage(null)
+                    if (kind == PartialFailure.Outcome.UNSUPPORTED) {
+                        partialMemory.note(kind)
+                        unsupportedChunked = true
+                        eventLogger.event("xfer_capability", "kind" to "unsupported_partial", "handle" to file.handle)
+                        break
+                    }
+                    chunker?.onBlock(ok = false, elapsedMs = blockMs, bytes = 0)
                     if (chunkSize > MIN_PARTIAL_CHUNK_SIZE) {
                         chunkSize /= 2
                         Timber.tag(TAG).w(
@@ -1141,6 +1211,8 @@ class TransferManager @Inject constructor(
                     }
                     break
                 }
+                chunker?.onBlock(ok = true, elapsedMs = blockMs, bytes = wrote.toInt())
+                chunker?.let { c -> if (c.current != chunkSize) chunkSize = c.current }
                 if (wrote == 0L) break  // 相机返回 OK 但无新数据，视为文件尾
 
                 totalReceived = target.length()
@@ -1152,6 +1224,13 @@ class TransferManager @Inject constructor(
 
         // 部分传输完全不支持、或文件大到 32 位续传范围之外时，清掉占位文件后整文件下载。
         // GetObject 没有 offset 参数，因此 >2GB 文件走这条路是安全的（只是不能续传）。
+        // FR-83：机身明确不支持分段 → 直接整取（不再每文件撞一次 0x2005）
+        if (unsupportedChunked) {
+            target.delete()
+            val wholeOk = downloadWhole(transport, file, target, onProgress)
+            return if (wholeOk) DownloadOutcome.Complete else DownloadOutcome.LinkBroken
+        }
+
         if (ResumePolicy.restartWholeFileAfterAbort(startOffset)) {
             target.delete()
             val wholeOk = downloadWhole(transport, file, target, onProgress)
