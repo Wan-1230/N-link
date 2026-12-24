@@ -17,6 +17,13 @@ android {
     namespace = "com.nikonlink.app"
     compileSdk = 35
 
+    /**
+     * FR-62：无损 JPEG 裁剪走的 NDK 构建（libjpeg-turbo 3.2.2 源码已入 `src/main/cpp/`）。
+     * 只编 arm64-v8a 与 x86_64：前者是目标机型，后者给模拟器验证；armeabi-v7a 可选（PRD §五 FR-62），
+     * 为省构建时间未加。
+     */
+    ndkVersion = "27.0.12077973"
+
     defaultConfig {
         applicationId = "com.nikonlink.app"
         minSdk = 29 // Android 10 - PRD requirement: BLE 5.0 full support
@@ -25,6 +32,23 @@ android {
         versionName = "3.5.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        ndk {
+            abiFilters += listOf("arm64-v8a", "x86_64")
+        }
+        externalNativeBuild {
+            cmake {
+                // 纯 C 无 STL 依赖；与 libjpeg-turbo 官方 Android 构建一致
+                arguments += listOf("-DANDROID_STL=none")
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
     }
 
     signingConfigs {

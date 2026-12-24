@@ -14,6 +14,8 @@ import com.nikonlink.app.camera.gallery.export.ExportStyle
 import com.nikonlink.app.camera.gallery.export.ExportTemplates
 import com.nikonlink.app.camera.gallery.export.FrameTemplate
 import com.nikonlink.app.camera.gallery.export.GrainRenderer
+import com.nikonlink.app.camera.gallery.export.LosslessCrop
+import com.nikonlink.app.camera.gallery.export.LosslessCropPlan
 import com.nikonlink.app.camera.gallery.export.Np3Curve
 import com.nikonlink.app.camera.gallery.export.TemplateRenderer
 import com.nikonlink.app.camera.gallery.export.WatermarkSpec
@@ -70,6 +72,45 @@ class PreviewShareExporter @Inject constructor(
             ExifInterface.TAG_IMAGE_WIDTH,
             ExifInterface.TAG_IMAGE_LENGTH,
             ExifInterface.TAG_ORIENTATION
+        )
+
+        /**
+         * FR-62：无损分支下，默认要删掉的 GPS 字段（无损拷贝会把源图 EXIF 连同 GPS 一起带过来，
+         * 而分享副本的默认策略是剥离位置信息 —— 必须显式清除才与重编码分支同一口径）。
+         */
+        private val GPS_TAGS = arrayOf(
+            ExifInterface.TAG_GPS_VERSION_ID,
+            ExifInterface.TAG_GPS_LATITUDE_REF,
+            ExifInterface.TAG_GPS_LATITUDE,
+            ExifInterface.TAG_GPS_LONGITUDE_REF,
+            ExifInterface.TAG_GPS_LONGITUDE,
+            ExifInterface.TAG_GPS_ALTITUDE_REF,
+            ExifInterface.TAG_GPS_ALTITUDE,
+            ExifInterface.TAG_GPS_TIMESTAMP,
+            ExifInterface.TAG_GPS_SATELLITES,
+            ExifInterface.TAG_GPS_STATUS,
+            ExifInterface.TAG_GPS_MEASURE_MODE,
+            ExifInterface.TAG_GPS_DOP,
+            ExifInterface.TAG_GPS_SPEED_REF,
+            ExifInterface.TAG_GPS_SPEED,
+            ExifInterface.TAG_GPS_TRACK_REF,
+            ExifInterface.TAG_GPS_TRACK,
+            ExifInterface.TAG_GPS_IMG_DIRECTION_REF,
+            ExifInterface.TAG_GPS_IMG_DIRECTION,
+            ExifInterface.TAG_GPS_MAP_DATUM,
+            ExifInterface.TAG_GPS_DEST_LATITUDE_REF,
+            ExifInterface.TAG_GPS_DEST_LATITUDE,
+            ExifInterface.TAG_GPS_DEST_LONGITUDE_REF,
+            ExifInterface.TAG_GPS_DEST_LONGITUDE,
+            ExifInterface.TAG_GPS_DEST_BEARING_REF,
+            ExifInterface.TAG_GPS_DEST_BEARING,
+            ExifInterface.TAG_GPS_DEST_DISTANCE_REF,
+            ExifInterface.TAG_GPS_DEST_DISTANCE,
+            ExifInterface.TAG_GPS_PROCESSING_METHOD,
+            ExifInterface.TAG_GPS_AREA_INFORMATION,
+            ExifInterface.TAG_GPS_DATESTAMP,
+            ExifInterface.TAG_GPS_DIFFERENTIAL,
+            ExifInterface.TAG_GPS_H_POSITIONING_ERROR
         )
     }
 
@@ -294,6 +335,23 @@ class PreviewShareExporter @Inject constructor(
         BitmapFactory.decodeFile(source.absolutePath, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
+        val baseName = displayName.substringAfterLast('/').substringBeforeLast('.')
+            .ifBlank { "image" }
+        var output = File(shareDir, "${baseName}_preview.jpg")
+        if (output.exists()) {
+            // 同名不同目录的本地照片会撞名；不区分就会让两个 URI 指向同一张图
+            output = File(shareDir, "${baseName}_${System.nanoTime()}_preview.jpg")
+        }
+
+        // FR-62：纯几何（裁剪 / 90° 整数倍校正）且 16 像素对齐 + 全部选项只是几何时，
+        // 优先走 DCT 系数域的无损路径（libjpeg-turbo transupp，jpegtran 语义）：
+        // 不解码、不重编码，量化表 / Huffman 表 / EXIF / ICC / XMP 原样保留。
+        // 这条路径不缩放到 2048 —— 缩放必然重编码，「无损」就没了。
+        // 任何一步失败（原生不可用、未对齐、非 90° 倍数、plan 为 null）都落回下面既有的重编码路径。
+        tryLosslessGeometry(source, output, options, bounds.outWidth, bounds.outHeight)?.let {
+            return it
+        }
+
         var sample = 1
         while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= PREVIEW_LONG_EDGE) {
             sample *= 2
@@ -310,13 +368,6 @@ class PreviewShareExporter @Inject constructor(
         val styled = applyStyle(scaled, options, source)
         if (styled !== scaled) scaled.recycle()
 
-        val baseName = displayName.substringAfterLast('/').substringBeforeLast('.')
-            .ifBlank { "image" }
-        var output = File(shareDir, "${baseName}_preview.jpg")
-        if (output.exists()) {
-            // 同名不同目录的本地照片会撞名；不区分就会让两个 URI 指向同一张图
-            output = File(shareDir, "${baseName}_${System.nanoTime()}_preview.jpg")
-        }
         val keptGps = settings.shareKeepGps
         val ok = output.outputStream().use { out ->
             styled.compress(Bitmap.CompressFormat.JPEG, PREVIEW_JPEG_QUALITY, out)
@@ -325,6 +376,79 @@ class PreviewShareExporter @Inject constructor(
         val gps = if (ok) copyExif(source, output, keptGps) else GpsPresence.UNREADABLE
         if (!ok) output.delete()
         return if (ok) PreviewCopy(output, gps) else null
+    }
+
+    /** 只有「几何」选项（裁剪 / 直线校正）才可能无损；任何色彩 / 版式 / 颗粒 / NP3 都必须重编码。 */
+    private fun geometryOnly(options: ExportOptions): Boolean =
+        options.style == ExportStyle.NONE && options.lut == null &&
+            options.template == null && options.watermark == null &&
+            options.customLine.isNullOrBlank() && options.grain <= 0 &&
+            options.np3Curve == null
+
+    /**
+     * FR-62 无损分支：对源 JPEG 做 DCT 域裁剪（+ 可选 90° 倍数转置），输出直接就是 `output`。
+     * 返回 null = 不可走无损（调用方继续走重编码路径）。
+     */
+    private fun tryLosslessGeometry(
+        source: File,
+        output: File,
+        options: ExportOptions,
+        srcW: Int,
+        srcH: Int
+    ): PreviewCopy? {
+        if (!LosslessCrop.available || !geometryOnly(options)) return null
+        val rect = options.crop
+            ?: options.cropAspect?.let { CropMath.applyAspect(CropMath.FULL, it, srcW, srcH) }
+        if (rect == null && options.straighten == 0f) return null
+        val plan = LosslessCropPlan.plan(rect, options.straighten, srcW, srcH) ?: return null
+        if (!LosslessCrop.crop(source, output, plan.x, plan.y, plan.w, plan.h, plan.rotate)) {
+            output.delete()
+            return null
+        }
+        val gps = finalizeLosslessExif(source, output, settings.shareKeepGps, plan.w, plan.h)
+        Timber.tag(TAG).i(
+            "Lossless crop: %dx%d -> %dx%d rotate=%d",
+            srcW, srcH, plan.w, plan.h, plan.rotate
+        )
+        return PreviewCopy(output, gps)
+    }
+
+    /**
+     * 无损分支的 EXIF 收尾：附加段已随 DCT 系数整段拷贝（含 GPS）。
+     * 这里只做两件必须的事：
+     * 1. 尺寸重算（EXIF ImageWidth / ImageLength / PixelXDimension / PixelYDimension 改新尺寸）；
+     * 2. 遵守「分享副本默认剥离 GPS」——未开启 shareKeepGps 时删掉 GPS 字段。
+     *
+     * 用 ExifInterface 的 saveAttributes 写回；它按 marker 原样拷贝图像数据，只重写 EXIF APP1 段，
+     * 不重编码 JPEG（已实测 DQT/DHT 不变）。
+     */
+    private fun finalizeLosslessExif(
+        source: File,
+        target: File,
+        keepGps: Boolean,
+        newW: Int,
+        newH: Int
+    ): GpsPresence {
+        return runCatching {
+            val src = source.inputStream().use { ExifInterface(it) }
+            val hasLat = src.getAttribute(ExifInterface.TAG_GPS_LATITUDE) != null
+            val hasLon = src.getAttribute(ExifInterface.TAG_GPS_LONGITUDE) != null
+            val latLong = src.latLong
+            val presence = GpsMarker.classify(hasLat, hasLon, latLong != null)
+
+            val dst = ExifInterface(target.absolutePath)
+            dst.setAttribute(ExifInterface.TAG_IMAGE_WIDTH, newW.toString())
+            dst.setAttribute(ExifInterface.TAG_IMAGE_LENGTH, newH.toString())
+            dst.setAttribute(ExifInterface.TAG_PIXEL_X_DIMENSION, newW.toString())
+            dst.setAttribute(ExifInterface.TAG_PIXEL_Y_DIMENSION, newH.toString())
+            if (!keepGps) {
+                GPS_TAGS.forEach { dst.setAttribute(it, null) }
+            }
+            dst.saveAttributes()
+            presence
+        }.onFailure { e ->
+            Timber.tag(TAG).w(e, "Lossless EXIF finalize failed for ${source.name}")
+        }.getOrDefault(GpsPresence.UNREADABLE)
     }
 
     /**

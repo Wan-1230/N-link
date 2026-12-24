@@ -116,17 +116,12 @@ object CropMath {
     /**
      * 需要无损（DCT 域）还是必须重编码。
      *
-     * 90° 整数倍 + 整块对齐（8/16 像素）可走 jpegtran 语义；任意角度必须重编码。
-     * 本实现（无 NDK）一律走重编码，此判定用于 UI 文案与未来的无损路径开关。
+     * 判据统一走 [LosslessCropPlan]（单一真源）：90° 整数倍 + 裁剪矩形按**旋转后**尺寸
+     * 16 像素对齐可走 jpegtran 语义；其余必须重编码。
+     * 本实现现在有两条路径（NDK 不可用 / 未对齐时走 Bitmap 重编码），此判定仍用于 UI 文案。
      */
-    fun requiresReencode(degrees: Float, rect: Rect, srcW: Int, srcH: Int): Boolean {
-        val d = ((degrees % 360f) + 360f) % 360f
-        val rightAngle = d < 1e-3f || kotlin.math.abs(d - 90f) < 1e-3f ||
-            kotlin.math.abs(d - 180f) < 1e-3f || kotlin.math.abs(d - 270f) < 1e-3f
-        if (!rightAngle) return true
-        val px = toPixels(rect, srcW, srcH)
-        return px[0] % 16 != 0 || px[1] % 16 != 0 || px[2] % 16 != 0 || px[3] % 16 != 0
-    }
+    fun requiresReencode(degrees: Float, rect: Rect, srcW: Int, srcH: Int): Boolean =
+        LosslessCropPlan.plan(rect, degrees, srcW, srcH) == null
 
     fun describe(rect: Rect, degrees: Float): String {
         val pct = (rect.width * rect.height * 100f).roundToInt()

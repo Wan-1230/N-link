@@ -279,7 +279,7 @@ internal class ExportOptionsSheet(
             settings.exportStraighten = it - 45
         })
         col.addView(TextView(ctx).apply {
-            text = "裁剪比例与校正在导出时按源图尺寸换算；任意角度将重新编码（无损仅限 90° 且 16 像素对齐）。"
+            text = "裁剪比例与校正在导出时按源图尺寸换算；90° 整倍数且 16 像素对齐时走 JPEG 无损裁剪（原分辨率原量化表），否则重新编码（长边 2048）。"
             setTextSize(TypedValue.COMPLEX_UNIT_PX, captionPx())
             setTextColor(ctx.getColor(R.color.text_tertiary))
             setPadding(0, dp(4), 0, 0)
