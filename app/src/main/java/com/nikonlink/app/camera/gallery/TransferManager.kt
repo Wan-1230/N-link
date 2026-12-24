@@ -106,6 +106,9 @@ class TransferManager @Inject constructor(
          */
         private const val PARTIAL_CHUNK_SIZE_5G = 8 * 1024 * 1024
         private const val MIN_PARTIAL_CHUNK_SIZE = 1024 * 1024
+
+        /** FR-84：写盘缓冲（1MB）；关闸不改变语义，只是速率差异 */
+        private const val WRITE_BUFFER_BYTES = 1024 * 1024
         /**
          * 链路断开后的重连等待上限。
          *
@@ -1159,10 +1162,15 @@ class TransferManager @Inject constructor(
         chunker?.let { chunkSize = it.current.coerceAtLeast(MIN_PARTIAL_CHUNK_SIZE) }
         var abortedBeyondRange = false
         var unsupportedChunked = partialMemory.unsupported
+        // FR-80：64 位偏移路径（0x9431）。闸门关 / 机身未宣告 / 非 STA → 走原有 32 位 0x101B，
+        // 逐字节等价现状。能力判定用 GetDeviceInfo 的 OperationsSupported 或 STA 会话（
+        // STA 下 0x101B 被 0x200F 锁，0x9431 是唯一可用路径，PtpSessionManager 内部已粘滞处理）。
+        val useEx = UiFlags.progressiveHeaderEnabled(context) && transport.supportsPartialEx
 
         // 整段下载共用一条输出流：旧实现每个分块都 open/close 一次，
         // 在 2.4GHz 上每张照片都要多做十几次文件系统调用，属于纯开销。
-        FileOutputStream(target, true).use { out ->
+        val fos = FileOutputStream(target, true)
+        java.io.BufferedOutputStream(fos, WRITE_BUFFER_BYTES).use { out ->
             while (totalReceived < file.size) {
                 val remaining = (file.size - totalReceived).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
                 val size = minOf(chunkSize, remaining)
@@ -1171,27 +1179,42 @@ class TransferManager @Inject constructor(
                 // 续传时 totalReceived.toInt() 会回绕成负数、把文件写坏（旧版 4K 长 MOV 必现）。
                 // 尼康/MTP 的 64 位变体（GetPartialObject64 = 0x95C1，厂商扩展区）要按机身验证后才能用，
                 // 这里先安全退出续传，由下面的整文件下载兜底。
-                if (!ResumePolicy.offsetFits(totalReceived, size)) {
+                if (!useEx && !ResumePolicy.offsetFits(totalReceived, size)) {
                     Timber.tag(TAG).w(
                         "Resume offset %d beyond 32-bit partial range, aborting chunked resume",
                         totalReceived
                     )
                     abortedBeyondRange = true
+                    eventLogger.event(
+                        "xfer_64bit",
+                        "handle" to file.handle,
+                        "offset" to totalReceived,
+                        "ex" to false,
+                        "reason" to "no_partial_ex"
+                    )
                     break
                 }
 
                 // WiFi 与 USB 统一流式写盘：partialObject 的数据阶段直接写入 sink，
                 // 内存 O(64KB)（USB 事务层按容器重组流式转发，不再整块缓冲）
-                val before = target.length()
+                // FR-84：每块前 flush + 以底层 channel 计长度（缓冲会把未落盘字节藏起来，
+                // 直接读 target.length() 会少算，续传偏移就错了）
+                runCatching { out.flush() }
+                val before = fos.channel.size()
                 val blockStart = System.currentTimeMillis()
-                val result = transport.partialObject(file.handle, totalReceived.toInt(), size, out)
+                val result = if (useEx) {
+                    transport.partialObjectEx(file.handle, totalReceived, size, out)
+                } else {
+                    transport.partialObject(file.handle, totalReceived.toInt(), size, out)
+                }
                 val blockMs = System.currentTimeMillis() - blockStart
-                val wrote = if (result == null) -1L else (target.length() - before)
+                runCatching { out.flush() }
+                val wrote = if (result == null) -1L else (fos.channel.size() - before)
                 if (wrote < 0L) {
                     // 命令失败前可能已经落了半块数据：截回分块起点，下一次续传
                     // 才不会被"旧偏移 + 新追加"拼出重复字节。
-                    if (target.length() > before) {
-                        runCatching { out.channel.truncate(before) }
+                    if (fos.channel.size() > before) {
+                        runCatching { fos.channel.truncate(before) }
                     }
                     // FR-83：分类——0x2005/unsupported 记会话记忆并回退整取；其余按链路断处理。
                     val kind = PartialFailure.classifyMessage(null)
@@ -1215,7 +1238,7 @@ class TransferManager @Inject constructor(
                 chunker?.let { c -> if (c.current != chunkSize) chunkSize = c.current }
                 if (wrote == 0L) break  // 相机返回 OK 但无新数据，视为文件尾
 
-                totalReceived = target.length()
+                totalReceived = fos.channel.size()
                 onProgress?.invoke(totalReceived, file.size)
             }
         }
@@ -1267,7 +1290,7 @@ class TransferManager @Inject constructor(
         target: File,
         onProgress: ((Long, Long) -> Unit)?
     ): Boolean {
-        FileOutputStream(target, false).use { out ->
+        java.io.BufferedOutputStream(FileOutputStream(target, false), WRITE_BUFFER_BYTES).use { out ->
             val result = transport.getObject(file.handle, { received, _ ->
                 onProgress?.invoke(received, file.size)
             }, out)
@@ -1276,6 +1299,8 @@ class TransferManager @Inject constructor(
         onProgress?.invoke(target.length(), file.size)
         return target.length() > 0
     }
+
+    /** FR-84：写盘缓冲（1MB）——与档案里的 1MB BufferedOutputStream 同口径，避免每块小写放大系统调用。 */
 
     /**
      * 批量删除相机存储卡文件（PTP DeleteObject）。
@@ -2397,6 +2422,21 @@ private interface CameraTransport {
         size: Int,
         sink: OutputStream? = null
     ): ByteArray?
+
+    /**
+     * FR-80：64 位偏移分段（0x9431 GetPartialObjectEx）。
+     * 返回 null 表示该通道不提供或不支持 → 调用方回退 32 位 [partialObject]。
+     * 默认实现返回 null，避免每条通道都要写一遍占位。
+     */
+    suspend fun partialObjectEx(
+        handle: Int,
+        offset: Long,
+        size: Int,
+        sink: OutputStream? = null
+    ): ByteArray? = null
+
+    /** FR-80：该通道是否已确认支持 64 位偏移分段（会话内据此选路径）。 */
+    val supportsPartialEx: Boolean get() = false
     suspend fun deleteObject(handle: Int): Boolean
     /** 整段传输标记：WiFi PTP 下放宽命令超时并豁免心跳/event 静默判死；USB/AP no-op。 */
     fun setBulkTransferActive(active: Boolean)
@@ -2423,6 +2463,19 @@ private class PtpTransport(
     override suspend fun largeThumbnail(handle: Int): ByteArray? = ptp.getLargeThumbnail(handle)
     override suspend fun partialObject(handle: Int, offset: Int, size: Int, sink: OutputStream?): ByteArray? =
         ptp.getPartialObject(handle, offset, size, sink)
+
+    /** FR-80：复用 PtpSessionManager 已有的 0x9431 实现（不新增协议调用，只换入口）。 */
+    override suspend fun partialObjectEx(
+        handle: Int,
+        offset: Long,
+        size: Int,
+        sink: OutputStream?
+    ): ByteArray? = ptp.getPartialObjectEx(handle, offset, size, sink)
+
+    override val supportsPartialEx: Boolean
+        get() = ptp.lastSupportedOperations?.contains(PtpConstants.OP_NIKON_GET_PARTIAL_OBJECT_EX) == true ||
+            ptp.isStaSession
+
     override suspend fun deleteObject(handle: Int): Boolean = ptp.deleteObject(handle)
     override fun setBulkTransferActive(active: Boolean) = ptp.setBulkTransferActive(active)
 }
