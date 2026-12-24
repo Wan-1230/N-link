@@ -132,6 +132,9 @@ object UiFlags {
     /** FR-82：自适应分块（按实测吞吐升降档；关 = 固定 4M/8M + 失败减半） */
     const val ADAPTIVE_CHUNK = "v41_adaptive_chunk"
 
+    /** FR-70：AP 带宽不足时自动降一档监看尺寸（0xD1AC）；关 = 只回读不写 */
+    const val AP_LV_PROFILE_TIER = "v41_ap_lv_profile_tier"
+
     private val DEFAULTS = mapOf(
         CLASSIC to false,
         REDUCE_TRANSPARENCY to false,
@@ -155,6 +158,7 @@ object UiFlags {
         PROGRESSIVE_HEADER to false,
         TRANSFER_LV_POLICY to false,
         ADAPTIVE_CHUNK to false,
+        AP_LV_PROFILE_TIER to false,
     )
 
     /**
@@ -345,6 +349,7 @@ object UiFlags {
     fun progressiveHeaderEnabled(c: Context): Boolean = get(c, PROGRESSIVE_HEADER)
     fun transferLvPolicyEnabled(c: Context): Boolean = get(c, TRANSFER_LV_POLICY)
     fun adaptiveChunkEnabled(c: Context): Boolean = get(c, ADAPTIVE_CHUNK)
+    fun apLvProfileTierEnabled(c: Context): Boolean = get(c, AP_LV_PROFILE_TIER)
 
     /** 折射只在"真的采了背景"的面才有意义 */
     fun lensEnabled(c: Context): Boolean = blurEnabled(c) && get(c, LENS)

@@ -247,6 +247,16 @@ class LiveViewManager @Inject constructor(
     private val _cameraAfBoxes = MutableStateFlow<List<AfEcho.Box>>(emptyList())
     val cameraAfBoxes: StateFlow<List<AfEcho.Box>> = _cameraAfBoxes.asStateFlow()
 
+    /** FR-70：上次回读到的 0xD1AC 档位域（用于分诊后按档降尺寸） */
+    @Volatile private var lastLvProfile: LvProfileTier.Profile = LvProfileTier.Profile()
+
+    /** FR-70：本会话是否已自动降过档（只降一次，避免来回震荡） */
+    @Volatile private var autoTierDowngraded = false
+
+    /** FR-70：最后一次 AP 监看分诊结论（供 UI/日志） */
+    @Volatile var lastApVerdict: com.nikonlink.app.shared.metrics.ApLvDiag.Verdict? = null
+        private set
+
     /** FR-74：监看 JPEG 分辨率（帧头解析），(0,0) = 未知；供监看页显示 */
     private val _frameResolution = MutableStateFlow(0 to 0)
     val frameResolution: StateFlow<Pair<Int, Int>> = _frameResolution.asStateFlow()
@@ -745,12 +755,25 @@ class LiveViewManager @Inject constructor(
                             apWindowMs += latency
                             apWindowFrames++
                             if (apWindowFrames >= 50) {
+                                val kbAvg = apWindowBytes.toDouble() / apWindowFrames / 1024.0
+                                val msAvg = apWindowMs.toDouble() / apWindowFrames
                                 eventLogger.event(
                                     "lv_ap_rate",
                                     "kb_frame" to apWindowBytes / apWindowFrames / 1024,
                                     "ms_frame" to apWindowMs / apWindowFrames,
                                     "frames" to apWindowFrames
                                 )
+                                // FR-69/70：每次窗口收口跑一次分诊；带宽不足且域里有更小档时降一次
+                                runCatching {
+                                    val sample = com.nikonlink.app.shared.metrics.ApLvDiag.Sample(
+                                        msFrame = msAvg,
+                                        kbFrame = kbAvg,
+                                        overrunPct = Double.NaN,
+                                        lockSession = null,
+                                        lockStream = null
+                                    )
+                                    maybeDowngradeTier(sample)
+                                }
                                 apWindowBytes = 0
                                 apWindowMs = 0
                                 apWindowFrames = 0
@@ -1417,6 +1440,27 @@ class LiveViewManager @Inject constructor(
         val bridge = apConnection.bridge() ?: return
         val p = runCatching { bridge.property(PtpConstants.PROP_NIKON_LV_IMAGE_PROFILE) }
             .getOrNull() ?: return
+        // CameraProperty 用 Long 表达；档位域只关心小整数，转 Int 并过滤非正/过大值。
+        val values: List<Int> = if (p.values.isNotEmpty()) {
+            p.values.map { it.toInt() }.filter { it in 0..32 }
+        } else {
+            val min = p.minimum
+            val max = p.maximum
+            val step = p.step ?: 1L
+            if (min != null && max != null && max >= min && step > 0) {
+                generateSequence(min) { it + step }
+                    .takeWhile { it <= max }
+                    .take(64)
+                    .map { it.toInt() }
+                    .filter { it in 0..32 }
+                    .toList()
+            } else emptyList()
+        }
+        lastLvProfile = LvProfileTier.Profile(
+            current = p.current.toInt(),
+            writable = p.writable,
+            values = values
+        )
         eventLogger.event(
             "lv_profile",
             "code" to "0xD1AC",
@@ -1428,6 +1472,40 @@ class LiveViewManager @Inject constructor(
             "step" to p.step
         )
     }
+
+    /**
+     * FR-70：按分诊结论决定是否降一档监看尺寸（0xD1AC）。
+     * 只在「带宽不足 + 域里有更小档 + 本会话未降过」时写一次；失败静默（不动链路）。
+     * 闸门 [UiFlags.AP_LV_PROFILE_TIER_V41] 默认关：关掉时本函数整体不生效。
+     */
+    private suspend fun maybeDowngradeTier(sample: com.nikonlink.app.shared.metrics.ApLvDiag.Sample) {
+        if (!com.nikonlink.app.shared.ui.glass.UiFlags.apLvProfileTierEnabled(appContext)) return
+        if (autoTierDowngraded) return
+        val verdict = com.nikonlink.app.shared.metrics.ApLvDiag.diagnose(sample)
+        lastApVerdict = verdict
+        eventLogger.event("ap_lv_diag", "cause" to verdict.cause.name, "hint" to verdict.hint)
+        if (!LvProfileTier.shouldDowngrade(verdict.cause, lastLvProfile)) return
+        val target = LvProfileTier.nextSmaller(lastLvProfile) ?: return
+        val ok = runCatching {
+            bridgeSetLvProfile(target)
+        }.getOrDefault(false)
+        eventLogger.event(
+            "lv_profile_tier",
+            "from" to lastLvProfile.current,
+            "to" to target,
+            "ok" to ok
+        )
+        if (ok) {
+            autoTierDowngraded = true
+            lastLvProfile = lastLvProfile.copy(current = target)
+        }
+    }
+
+    private suspend fun bridgeSetLvProfile(value: Int): Boolean =
+        lv().setDevicePropValue(
+            PtpConstants.PROP_NIKON_LV_IMAGE_PROFILE,
+            byteArrayOf(value.toByte())
+        )
 
     /**
      * 手动对焦驱动

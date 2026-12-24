@@ -22,7 +22,7 @@ object DiagnosticSummary {
      * 值不含空格：本文件的规则只依赖短字段，长文本（detail）不解析。
      */
     private val KV = Regex(
-        """\b(reason|stage|channel|ms|probes|revisits|outcome|overrun|kb_frame|code|op|phase|caps|registered)="?([^\s"]*)"""
+        """\b(reason|stage|channel|ms|probes|revisits|outcome|overrun|kb_frame|ms_frame|code|op|phase|caps|registered|lock_session|lock_stream|freq|mbps|written|delivered|submitted)="?([^\s"]*)"""
     )
 
     /** 单次导出的解析上限：3×512KB 环最多几万行，够用且防止异常输入拖死。 */
@@ -31,7 +31,8 @@ object DiagnosticSummary {
     /** 只要命中其中之一，就不能说「没找到事件」——纯 ptp_tx / metric_lv 的日志也是有效现场。 */
     private val KNOWN_PHASES = setOf(
         "conn_result", "hostreg", "net_req", "wlan_drop",
-        "metric_transfer", "metric_lv", "ptp_tx", "data_fail"
+        "metric_transfer", "metric_lv", "ptp_tx", "data_fail",
+        "lv_ap_rate", "ap_wifi", "lv_profile_write", "ap_lv_diag"
     )
 
     fun summarize(logText: String): String {
@@ -50,6 +51,14 @@ object DiagnosticSummary {
         var transferIncomplete = 0
         var lastOverrun = Double.NaN
         var lastKbFrame = Double.NaN
+        var apMsFrame = Double.NaN
+        var apKbFrame = Double.NaN
+        var apOverrun = Double.NaN
+        var apLockSession: Boolean? = null
+        var apLockStream: Boolean? = null
+        var apFreq = 0
+        var apMbps = 0
+        var apProfileWritten: Boolean? = null
         val ptpNonOk = LinkedHashMap<String, Int>()
 
         var foundAny = false
@@ -98,6 +107,19 @@ object DiagnosticSummary {
                     kv["overrun"]?.toDoubleOrNull()?.let { lastOverrun = it }
                     kv["kb_frame"]?.toDoubleOrNull()?.let { lastKbFrame = it }
                 }
+                "lv_ap_rate" -> {
+                    kv["ms_frame"]?.toDoubleOrNull()?.let { apMsFrame = it }
+                    kv["kb_frame"]?.toDoubleOrNull()?.let { apKbFrame = it }
+                }
+                "ap_wifi" -> {
+                    kv["lock_session"]?.let { apLockSession = it == "true" }
+                    kv["lock_stream"]?.let { apLockStream = it == "true" }
+                    kv["freq"]?.toIntOrNull()?.let { apFreq = it }
+                    kv["mbps"]?.toIntOrNull()?.let { apMbps = it }
+                }
+                "lv_profile_write" -> {
+                    kv["written"]?.let { apProfileWritten = it == "true" }
+                }
                 "ptp_tx", "data_fail" -> {
                     val code = kv["code"] ?: continue
                     if (code != "0x2001") ptpNonOk[code] = (ptpNonOk[code] ?: 0) + 1
@@ -141,6 +163,23 @@ object DiagnosticSummary {
                 appendLine("  监看：超轮率 ${fmt(lastOverrun)}%" +
                     (if (!lastKbFrame.isNaN()) "，平均帧长 ${fmt(lastKbFrame)}KB" else "") +
                     lvHint(lastOverrun, lastKbFrame))
+            }
+            // FR-69：AP 监看分诊（有 AP 数据才输出，避免 STA/USB 用户看到无意义段落）
+            val apKnown = !apMsFrame.isNaN() || apLockSession != null || apProfileWritten != null
+            if (apKnown) {
+                val verdict = ApLvDiag.diagnose(
+                    ApLvDiag.Sample(
+                        msFrame = apMsFrame,
+                        kbFrame = apKbFrame,
+                        overrunPct = if (apOverrun.isNaN()) lastOverrun else apOverrun,
+                        lockSession = apLockSession,
+                        lockStream = apLockStream,
+                        freqMhz = apFreq,
+                        linkMbps = apMbps,
+                        profileWritten = apProfileWritten
+                    )
+                )
+                appendLine("  AP 监看分诊：${verdict.text}")
             }
             if (ptpNonOk.isNotEmpty()) {
                 appendLine("  PTP 非 OK 响应：" + top(ptpNonOk, 3).joinToString("  ") { "${it.first}×${it.second}" } +
