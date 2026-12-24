@@ -60,10 +60,28 @@ class CameraParameterManager @Inject constructor(
          * （例如某些固件对枚举属性报了连续区间，解析错位后 count 会是个大数）。
          */
         private const val MAX_ENUM_COUNT = 64
+
+        /**
+         * FR-71（ADR-001 方案 B）：监看期间事件驱动重读的最小间隔。
+         *
+         * 取 1500ms 的依据：AP 监看一帧约 70~90ms，一轮 9 条命令的重读会让出
+         * 3~5 个取帧位置（≈300ms）。限制到 1.5s 内最多一次，把最坏取帧空档从
+         * 「事件连发时不可控」压成「每 1.5s 一次、可预测」；参数显示延迟最多 1.5s，
+         * 监看场景（用户在构图，不在读参数）可接受。
+         */
+        const val LV_PARAM_REREAD_MIN_GAP_MS = 1500L
     }
 
     private var scope: CoroutineScope? = null
     private var pollingJob: Job? = null
+
+    /** FR-71：监看是否在跑（由 `start()` 的调用方注入；null = 未注入，按"没在监看"处理） */
+    @Volatile
+    var liveViewActive: (() -> Boolean)? = null
+
+    /** FR-71：上次事件驱动重读的时间戳（用于监看期间降频） */
+    @Volatile
+    private var lastEventRereadAt = 0L
     private val refreshInProgress = AtomicBoolean(false)
     private var shutterQueryJob: Job? = null
     private val shutterQueryInProgress = AtomicBoolean(false)
@@ -142,6 +160,27 @@ class CameraParameterManager @Inject constructor(
     }
 
     private fun refreshFromDeviceEvent() {
+        // FR-71（ADR-001 方案 B）：监看期间把「事件驱动的全量重读」降频。
+        //
+        // 为什么盯这里而不是盯 2s 定时器：`startPolling` 在本仓库没有调用点，
+        // 真正与取帧抢命令通道的是这条链路 —— 相机每推一个 `DEVICE_PROP_CHANGED`
+        // 就跑一次 `readAllParameters()`，那是 9 条串行命令。用户转拨盘时相机连推
+        // 七八个事件，于是取帧排队、`lvRound` 超时集中爆发（`ApLvDiag` 判 COMMAND_QUEUE
+        // 的正是这一形态）。
+        //
+        // 收敛策略：监看期间同一轮事件只重读一次，且距上次重读不足
+        // `LV_PARAM_REREAD_MIN_GAP_MS` 时直接丢弃 —— 监看时用户在看构图，
+        // 参数显示晚 2 秒没有代价；但取帧晚 200ms 就是卡顿。
+        // 判定本身抽在 `ParamRereadGate` 里，因为「丢多了参数不更新」同样是 bug。
+        val running = liveViewActive?.invoke() == true
+        val now = System.currentTimeMillis()
+        if (!ParamRereadGate.allow(running, now, lastEventRereadAt)) {
+            Timber.tag(TAG).d(
+                "LV active: drop event-driven reread (gap=%dms)", now - lastEventRereadAt
+            )
+            return
+        }
+        if (running) lastEventRereadAt = now
         if (!refreshInProgress.compareAndSet(false, true)) return
         scope?.launch {
             try {

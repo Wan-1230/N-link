@@ -142,7 +142,8 @@ object AppModule {
         apConnection: com.nikonlink.app.device.ap.ApConnectionService,
         transferManager: TransferManager,
         digeekerShutterCountClient: DigeekerShutterCountClient,
-        settings: AppSettings
+        settings: AppSettings,
+        liveViewManager: LiveViewManager
     ): CameraParameterManager = CameraParameterManager(
         context,
         ptpSessionManager,
@@ -151,7 +152,15 @@ object AppModule {
         transferManager,
         digeekerShutterCountClient,
         settings
-    )
+    ).apply {
+        // FR-71（ADR-001 方案 B）：把「监看是否在跑」注入参数管理器。
+        // 用 lambda 而不是直接持有 LiveViewManager，避免两个单例互相注入成环
+        // （LiveViewManager 也依赖参数相关能力）；且这里只读一个 StateFlow 的当前值。
+        liveViewActive = {
+            liveViewManager.liveViewState.value ==
+                com.nikonlink.app.camera.liveview.LiveViewState.RUNNING
+        }
+    }
 
     @Provides
     @Singleton
