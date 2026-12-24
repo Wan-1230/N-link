@@ -240,6 +240,10 @@ class LiveViewManager @Inject constructor(
     private val _cameraAfArea = MutableStateFlow<CameraAfArea?>(null)
     val cameraAfArea: StateFlow<CameraAfArea?> = _cameraAfArea.asStateFlow()
 
+    /** FR-65：相机回显的 AF 区域矩形列表（含多点/跟踪/主体框 + 旋转），空表 = 不画 */
+    private val _cameraAfBoxes = MutableStateFlow<List<AfEcho.Box>>(emptyList())
+    val cameraAfBoxes: StateFlow<List<AfEcho.Box>> = _cameraAfBoxes.asStateFlow()
+
     /**
      * 快门黑帧抑制窗口（epoch ms）。相机在曝光瞬间会回一帧全黑/近黑 JPEG，
      * App 原样上屏就是用户看到的“瞬间黑框全屏”。只在窗口内丢弃黑帧、保留上一帧；
@@ -583,6 +587,7 @@ class LiveViewManager @Inject constructor(
         captureBlackoutLogged = false
         recentFrameSizes.clear()
         _cameraAfArea.value = null
+        _cameraAfBoxes.value = emptyList()
         // 停止监看后退出无线控制模式，恢复原曝光程序模式
         restoreExposureModeIfNeeded()
         Timber.tag(TAG).i("Live View stopped")
@@ -908,6 +913,11 @@ class LiveViewManager @Inject constructor(
         // 刚下发 ChangeAfArea 时相机可能还没换区域，先别把旧值画出去
         if (afWatchStartedMs > 0 && now - afWatchStartedMs < AF_AREA_SETTLE_MS) return
 
+        // FR-65：先把全部合法 AF 区域（含多点/跟踪/主体）发布给监看页；
+        // 相机清空区域时立刻发空表（UI 不残留假框）。
+        val boxes = AfEcho.boxesOf(info)
+        if (_cameraAfBoxes.value != boxes) _cameraAfBoxes.value = boxes
+
         val area = info.activeAfArea()
         val rect = area?.let { info.normalizedRect(it) }
         if (area == null || rect == null) {
@@ -1219,6 +1229,7 @@ class LiveViewManager @Inject constructor(
                     lastAfCommandY = afY
                     lastAfCommandAtMs = afWatchStartedMs
                     _cameraAfArea.value = null
+                    _cameraAfBoxes.value = emptyList()
                     // 触发 AF 驱动：稍等 AF 区域生效后再驱动，部分机型立刻驱动会仍按旧区域对焦
                     delay(AF_AREA_SETTLE_MS)
                     lv().afDrive()

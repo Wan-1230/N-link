@@ -25,6 +25,7 @@ class LiveViewViewModel @Inject constructor(
     val zoomLevel: StateFlow<Float> = liveViewManager.zoomLevel
     val errorMessage: StateFlow<String?> = liveViewManager.errorMessage
     val cameraAfArea: StateFlow<CameraAfArea?> = liveViewManager.cameraAfArea
+    val cameraAfBoxes: StateFlow<List<AfEcho.Box>> = liveViewManager.cameraAfBoxes
 
     /**
      * 本 VM 在监看会话里的宿主标识（A5/S1）。

@@ -46,6 +46,35 @@ class ViewfinderOverlayView @JvmOverloads constructor(
     private var analysisPixels: IntArray? = null
     private var analysisMask: PeakingMask? = null
 
+    // ── FR-65 对焦点回显：按相机回显的 AF 区域矩形绘制（不是只画一个固定点） ──
+    private var afBoxes: List<AfEcho.Box> = emptyList()
+    private var afFocusState: AfEcho.FocusUi = AfEcho.FocusUi.IDLE
+    private var afVisible = false
+    private val afPrimaryPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        alpha = 230
+        strokeWidth = dp(2.0f)
+        style = Paint.Style.STROKE
+    }
+    private val afSecondaryPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        alpha = 120
+        strokeWidth = dp(1.2f)
+        style = Paint.Style.STROKE
+    }
+    private val afTrackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(255, 225, 0)
+        alpha = 240
+        strokeWidth = dp(2.2f)
+        style = Paint.Style.STROKE
+    }
+    private val afSubjectPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(120, 210, 255)
+        alpha = 220
+        strokeWidth = dp(1.6f)
+        style = Paint.Style.STROKE
+    }
+
     /** 最近一帧被斑马纹圈住的像素占比（0–1），供上层做"过曝"读数 */
     var zebraRatio = 0f
         private set
@@ -84,6 +113,19 @@ class ViewfinderOverlayView @JvmOverloads constructor(
     fun setImageSource(source: ImageView?) {
         imageView = source
         invalidate()
+    }
+
+    /** FR-65：更新 AF 回显框（空表 = 清空，不残留假框）。 */
+    fun setAfBoxes(boxes: List<AfEcho.Box>) {
+        afBoxes = boxes
+        afVisible = boxes.isNotEmpty()
+        invalidate()
+    }
+
+    fun setAfFocusState(state: AfEcho.FocusUi) {
+        if (afFocusState == state) return
+        afFocusState = state
+        if (afVisible) invalidate()
     }
 
     fun setGridVisible(visible: Boolean) {
@@ -216,6 +258,53 @@ class ViewfinderOverlayView @JvmOverloads constructor(
         if (levelVisible) drawLevel(canvas, rect)
         // 安全框画在最上面：它是"构图边界"，被网格或色块压住就失去意义
         if (safeAreaVisible) drawSafeArea(canvas, rect)
+        // FR-65 对焦点框：最上层（与相机屏幕对焦框同语义）
+        if (afVisible) drawAfBoxes(canvas, rect)
+    }
+
+    /**
+     * FR-65：把相机回显的 AF 区域矩形按 [displayedRect]（同一 imageMatrix，含缩放/平移）
+     * 映射到屏幕。主框/跟踪/主体/次要各自样式；「对焦中」主框加粗，「失败」降透明。
+     */
+    private fun drawAfBoxes(canvas: Canvas, rect: RectF) {
+        val stateAlpha = when (afFocusState) {
+            AfEcho.FocusUi.FAILED -> 0.45f
+            AfEcho.FocusUi.DRIVING -> 1f
+            else -> 1f
+        }
+        for (box in afBoxes) {
+            val r = AfEcho.toScreen(box, rect.left, rect.top, rect.right, rect.bottom)
+            val l = r[0]; val t = r[1]; val rr = r[2]; val b = r[3]
+            val paint = when {
+                box.kind == AfEcho.Kind.TRACKING -> afTrackPaint
+                box.kind == AfEcho.Kind.SUBJECT -> afSubjectPaint
+                box.kind == AfEcho.Kind.PRIMARY || box.selected -> afPrimaryPaint
+                else -> afSecondaryPaint
+            }
+            val savedAlpha = paint.alpha
+            paint.alpha = (savedAlpha * stateAlpha).toInt()
+            val savedStroke = paint.strokeWidth
+            if (afFocusState == AfEcho.FocusUi.DRIVING && (box.selected || box.kind == AfEcho.Kind.PRIMARY)) {
+                paint.strokeWidth = savedStroke * 1.4f
+            }
+            if (box.kind == AfEcho.Kind.TRACKING) {
+                // 跟踪框：四角括号（取框的 30% 边长）
+                val cx = (l + rr) / 2f; val cy = (t + b) / 2f
+                val lenX = (rr - l) * 0.30f; val lenY = (b - t) * 0.30f
+                canvas.drawLine(l, t, l + lenX, t, paint)
+                canvas.drawLine(l, t, l, t + lenY, paint)
+                canvas.drawLine(rr, t, rr - lenX, t, paint)
+                canvas.drawLine(rr, t, rr, t + lenY, paint)
+                canvas.drawLine(l, b, l + lenX, b, paint)
+                canvas.drawLine(l, b, l, b - lenY, paint)
+                canvas.drawLine(rr, b, rr - lenX, b, paint)
+                canvas.drawLine(rr, b, rr, b - lenY, paint)
+            } else {
+                canvas.drawRect(l, t, rr, b, paint)
+            }
+            paint.alpha = savedAlpha
+            paint.strokeWidth = savedStroke
+        }
     }
 
     /**

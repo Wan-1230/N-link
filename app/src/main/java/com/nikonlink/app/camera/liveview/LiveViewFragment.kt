@@ -1003,6 +1003,20 @@ class LiveViewFragment : Fragment() {
             }
         }
 
+        // FR-65：按相机回显的 AF 区域矩形绘制（含宽/高/多点/跟踪/主体/旋转）。
+        // 闸门关着时这一步不订阅，行为与 v3.5.0 完全一致。
+        if (UiFlags.afEchoRectEnabled(requireContext())) {
+            viewLifecycleOwner.lifecycleScope.launch {
+                viewModel.cameraAfBoxes.collect { boxes ->
+                    binding.viewGridOverlay.setAfBoxes(boxes)
+                    if (boxes.isNotEmpty()) {
+                        // 相机回显框出现后，点击框立刻退场，避免两个框叠在一起
+                        hideFocusIndicator()
+                    }
+                }
+            }
+        }
+
         // B1：解码器回调已在主线程，直接上屏 + 喂工具视图（同一张 Bitmap，不二次解码）
         frameDecoder = LvFrameDecoder(viewLifecycleOwner.lifecycleScope) { bitmap ->
             val b = _binding ?: return@LvFrameDecoder
