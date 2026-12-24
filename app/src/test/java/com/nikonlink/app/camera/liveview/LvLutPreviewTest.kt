@@ -127,6 +127,51 @@ class LvLutPreviewTest {
         )
     }
 
+    @Test
+    fun `烘焙强度 0 等于恒等表`() {
+        // FR-60：强度 0 = 旁路，且与恒等表逐像素一致（不是"近似"）
+        val cube = CubeLut.parse(gammaCube())!!
+        val t0 = LvLutPreview.bakeLerp({ r, g, b -> cube.mapRgb(r, g, b) }, 0f)
+        val ident = LvLutPreview.identity()
+        for (i in t0.indices) assertEquals("idx=$i", ident[i], t0[i])
+    }
+
+    @Test
+    fun `烘焙强度 1 等于全量 bake`() {
+        val cube = CubeLut.parse(gammaCube())!!
+        val full = LvLutPreview.bake { r, g, b -> cube.mapRgb(r, g, b) }
+        val withStrength = LvLutPreview.bakeLerp({ r, g, b -> cube.mapRgb(r, g, b) }, 1f)
+        for (i in full.indices) assertEquals("idx=$i", full[i], withStrength[i])
+    }
+
+    @Test
+    fun `强度 0点5 落在原值与全量之间`() {
+        val cube = CubeLut.parse(gammaCube())!!
+        val half = LvLutPreview.bakeLerp({ r, g, b -> cube.mapRgb(r, g, b) }, 0.5f)
+        // 中间灰度：gamma2.0 会把 64 提亮到 ~128，半强度应在两者之间
+        val pixel = intArrayOf(0xFF404040.toInt())
+        val src = pixel[0]
+        LvLutPreview.applyPixels(pixel, half)
+        val got = pixel[0] and 0xFF
+        val fullPix = intArrayOf(src)
+        LvLutPreview.applyPixels(fullPix, LvLutPreview.bake { r, g, b -> cube.mapRgb(r, g, b) })
+        val full = fullPix[0] and 0xFF
+        // 半强度 ≤ 全量，且 > 原始 64
+        assertTrue("half=$got full=$full", got >= 0x40 && got <= full)
+        assertTrue("half=$got 应显著高于原值 64", got > 0x40)
+    }
+
+    @Test
+    fun `强度越界被夹取`() {
+        val cube = CubeLut.parse(gammaCube())!!
+        val neg = LvLutPreview.bakeLerp({ r, g, b -> cube.mapRgb(r, g, b) }, -3f)
+        val ident = LvLutPreview.identity()
+        for (i in neg.indices) assertEquals(ident[i], neg[i])
+        val over = LvLutPreview.bakeLerp({ r, g, b -> cube.mapRgb(r, g, b) }, 9f)
+        val full = LvLutPreview.bake { r, g, b -> cube.mapRgb(r, g, b) }
+        for (i in over.indices) assertEquals(full[i], over[i])
+    }
+
     /** 33 级 gamma 2.0 的 .cube 文本（自产，仅测试用）。 */
     private fun gammaCube(): String {
         val n = 33

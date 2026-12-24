@@ -69,6 +69,26 @@ object LvLutPreview {
     /** 恒等表（用于验证「开了等于没开」的边界，也用作关闸时的占位）。 */
     fun identity(): IntArray = bake { r, g, b -> (r shl 16) or (g shl 8) or b }
 
+    /**
+     * FR-60：带强度的烘焙。`out = lerp(src, map(src), strength)`，与导出侧
+     * (`CubeLut.applyPixels(strength)`) 同一口径 —— 监看与出片看到的不是同一套强度
+     * 会让用户按监看调好的强度导出后结果对不上。
+     *
+     * 强度 0 时返回恒等表（等价于旁路，但不额外走分支）；1 时等价于 [bake]。
+     */
+    fun bakeLerp(map: (Int, Int, Int) -> Int, strength: Float): IntArray {
+        val s = strength.coerceIn(0f, 1f)
+        if (s >= 1f) return bake(map)
+        if (s <= 0f) return identity()
+        return bake { r, g, b ->
+            val m = map(r, g, b)
+            val lr = ((r * (1f - s) + ((m ushr 16) and 0xFF) * s).toInt()).coerceIn(0, 255)
+            val lg = ((g * (1f - s) + ((m ushr 8) and 0xFF) * s).toInt()).coerceIn(0, 255)
+            val lb = ((b * (1f - s) + (m and 0xFF) * s).toInt()).coerceIn(0, 255)
+            (lr shl 16) or (lg shl 8) or lb
+        }
+    }
+
     /** 某一级的代表 8 位值。 */
     private fun rep(level: Int): Int = (level * 255) / (LEVELS - 1)
 

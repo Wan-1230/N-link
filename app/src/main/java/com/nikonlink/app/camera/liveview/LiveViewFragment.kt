@@ -93,16 +93,24 @@ class LiveViewFragment : Fragment() {
     /** 伪彩闸门（UiFlags.TONE_TOOLS）是否开着：回退开关，不是运行时偏好 */
     private var toneAvailable = false
 
-    private val toneOn: Boolean get() = settings.pseudoColorEnabled && toneAvailable
-    private val waveformOn: Boolean get() = settings.waveformEnabled && toneAvailable
+    /**
+     * FR-60：实时 LUT 生效中（与伪彩/波形/斑马/峰值互斥）。
+     * 它们都叠加在监看画面上：LUT 改色后再叠伪彩/斑马，颜色含义会互相污染
+     * （伪彩按亮度上色、斑马按 clipping 上色，但用户看到的是调色后的画面），
+     * 所以按 PRD 要求「自动置灰并提示」，而不是让两者同时画。
+     */
+    private var lvLutMutex = false
+
+    private val toneOn: Boolean get() = settings.pseudoColorEnabled && toneAvailable && !lvLutMutex
+    private val waveformOn: Boolean get() = settings.waveformEnabled && toneAvailable && !lvLutMutex
 
     /**
      * C1 三个工具**不走** [toneAvailable]（UiFlags.TONE_TOOLS）闸门。
      * 那一条管的是影调类工具；斑马纹/安全区是曝光与构图类，绑过去会让
      * "只想看安全框"的用户被迫打开整套影调工具。
      */
-    private val zebraOn: Boolean get() = settings.zebraEnabled
-    private val peakingOn: Boolean get() = settings.peakingEnabled
+    private val zebraOn: Boolean get() = settings.zebraEnabled && !lvLutMutex
+    private val peakingOn: Boolean get() = settings.peakingEnabled && !lvLutMutex
     private val safeAreaOn: Boolean get() = settings.safeAreaEnabled
 
     /** 斑马纹与峰值共用一次降采样，所以合并成一个"要不要喂分析帧"的判断 */
@@ -1045,15 +1053,13 @@ class LiveViewFragment : Fragment() {
         // B1：解码器回调已在主线程，直接上屏 + 喂工具视图（同一张 Bitmap，不二次解码）
         frameDecoder = LvFrameDecoder(viewLifecycleOwner.lifecycleScope) { bitmap ->
             val b = _binding ?: return@LvFrameDecoder
-            // FR-60 显示侧：实时 LUT。**顺序是刻意的**——
-            // 影调/分析工具先吃原始帧，再让 LUT 改上屏的那一份。
-            // 反过来（先 LUT 再测量）会让波形/斑马按调色后的像素报数，
-            // 用户照着一个偏了的波形调曝光，比没有这个工具更糟。
+            // FR-60 显示侧：实时 LUT 与伪彩/波形/斑马/峰值互斥（`lvLutMutex`）。
+            // 互斥由上面那几个 `*On` 属性统一收口，所以这里不用再判 LUT：
+            // LUT 生效时 `toneOn/waveformOn/zebraOn/peakingOn` 都是 false。
+            // 直方图仍读原始帧 —— 它只是亮度分布参考，不叠在画面上。
             if (settings.histogramEnabled) b.viewHistogram.setFrame(bitmap)
             if (toneOn) b.viewGridOverlay.setToneFrame(bitmap)
             if (waveformOn) b.viewWaveform.setFrame(bitmap)
-            // C1：斑马纹与峰值共用这一次降采样。关着时零开销（与直方图同一约定）；
-            // 用 analysisOn 而不是分别判断，避免两个都开时把同一张位图采两遍。
             if (analysisOn) b.viewGridOverlay.setAnalysisFrame(bitmap)
             val shown = if (lvLutTable != null) lvLutStage.process(bitmap, lvLutTable) else bitmap
             b.ivLiveView.setImageBitmap(shown)
@@ -1262,20 +1268,48 @@ class LiveViewFragment : Fragment() {
      */
     private fun reloadLvLut() {
         lvLutTable = null
-        if (!UiFlags.lvLutEnabled(requireContext())) return
-        val id = settings.exportLutId?.takeIf { it.isNotBlank() } ?: return
+        if (!UiFlags.lvLutEnabled(requireContext())) {
+            applyLvLutMutex(false)
+            return
+        }
+        val id = settings.exportLutId?.takeIf { it.isNotBlank() } ?: run {
+            applyLvLutMutex(false)
+            return
+        }
         val store = LutStore(File(requireContext().filesDir, "luts"))
+        // FR-60：强度与导出同一口径（`exportLutStrength` 0..100 → 0..1）
+        val strength = settings.exportLutStrength.coerceIn(0, 100) / 100f
         viewLifecycleOwner.lifecycleScope.launch {
             val table = withContext(Dispatchers.IO) {
                 runCatching {
                     val entry = store.list().firstOrNull { it.id == id } ?: return@runCatching null
                     val lut = store.loadLut(entry) ?: return@runCatching null
-                    LvLutPreview.bake { r, g, b -> lut.mapRgb(r, g, b) }
+                    LvLutPreview.bakeLerp({ r, g, b -> lut.mapRgb(r, g, b) }, strength)
                 }.getOrNull()
             }
             if (!isAdded) return@launch
             lvLutTable = table
-            Timber.tag("LiveView").i("LV LUT %s", if (table == null) "off" else "on ($id)")
+            // FR-60：与伪彩/斑马/峰值互斥。LUT 生效时这三类工具按「置灰」处理，
+            // 并一次性提示原因（不是报错，是说明）。工具读的仍是相机原始帧，
+            // 但画面被 LUT 改过之后，叠加层会让人分不清看到的是原图还是调色图。
+            applyLvLutMutex(table != null)
+            Timber.tag("LiveView").i("LV LUT %s", if (table == null) "off" else "on ($id, s=$strength)")
+        }
+    }
+
+    /** FR-60：实时 LUT 生效时把伪彩/波形/斑马/峰值压到「置灰」态；关掉时恢复原开关状态。 */
+    private fun applyLvLutMutex(active: Boolean) {
+        if (lvLutMutex == active) return
+        lvLutMutex = active
+        val hadToolOn = settings.pseudoColorEnabled || settings.waveformEnabled ||
+            settings.zebraEnabled || settings.peakingEnabled
+        binding.viewGridOverlay.setToneVisible(toneOn)
+        binding.viewGridOverlay.setZebraVisible(zebraOn)
+        binding.viewGridOverlay.setPeakingVisible(peakingOn)
+        syncOverlayVisibility()
+        updateToolStates()
+        if (active && hadToolOn) {
+            NlFeedback.show(requireContext(), "实时 LUT 已开启：伪彩/波形/斑马/峰值已暂时让位（不能同用）")
         }
     }
 
@@ -1285,6 +1319,7 @@ class LiveViewFragment : Fragment() {
         // FR-60 显示侧：释放复用缓冲（否则一张监看分辨率的位图会跟着 Fragment 泄漏到下次进入）
         lvLutStage.release()
         lvLutTable = null
+        lvLutMutex = false
         _binding?.root?.removeCallbacks(autoHideControls)
         requireActivity().window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         // A5/X1：**这里不再停流**。onDestroyView 在旋屏时同样会触发，而旋屏时
