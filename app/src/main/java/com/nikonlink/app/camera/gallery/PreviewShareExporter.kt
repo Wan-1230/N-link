@@ -95,6 +95,8 @@ class PreviewShareExporter @Inject constructor(
         val crop: CropMath.Rect? = null,
         /** FR-62：直线校正角度（度；0 = 不校正） */
         val straighten: Float = 0f,
+        /** FR-62：裁剪比例（null = 不裁）；由导出侧按源图实际尺寸换算成矩形 */
+        val cropAspect: CropMath.Aspect? = null,
         /** FR-64a：NP3 优化校准曲线（256 点；null = 不用） */
         val np3Curve: IntArray? = null,
         /** FR-64a：NP3 曲线强度 0..1（与 LUT 共用强度口径） */
@@ -103,7 +105,7 @@ class PreviewShareExporter @Inject constructor(
         val isPlain: Boolean get() =
             style == ExportStyle.NONE && lut == null &&
                 template == null && watermark == null && customLine.isNullOrBlank() &&
-                grain <= 0 && crop == null && straighten == 0f &&
+                grain <= 0 && crop == null && straighten == 0f && cropAspect == null &&
                 np3Curve == null
     }
 
@@ -330,8 +332,11 @@ class PreviewShareExporter @Inject constructor(
         if (options.isPlain) return src
         var current = src
 
-        // FR-62：先裁剪/校正（几何变换在色彩处理之前，避免对已裁掉的像素做无用着色）
-        val rect = options.crop
+        // FR-62：先裁剪/校正（几何变换在色彩处理之前，避免对已裁掉的像素做无用着色）。
+        // 比例在这里按**源图真实尺寸**换算——选项里只带"比例意图"，避免上层需要先知道尺寸。
+        val rect = options.crop ?: options.cropAspect?.let {
+            CropMath.applyAspect(CropMath.FULL, it, current.width, current.height)
+        }
         if (rect != null || options.straighten != 0f) {
             val cropped = runCatching {
                 CropRenderer.apply(current, rect ?: CropMath.FULL, options.straighten).bitmap

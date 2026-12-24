@@ -634,6 +634,67 @@ class SettingsFragment : Fragment(), GlassInsetAware {
                 UiFlags.RAW_PAIR, "RAW+JPEG 合成一条（FR-17，默认关）",
                 { UiFlags.rawPairEnabled(c) },
                 { UiFlags.set(c, UiFlags.RAW_PAIR, it) }
+            ),
+            // ─── v4.1 新增（默认关；关 = 回到 v3.5.0 行为） ───
+            LabFlag(
+                UiFlags.LUT_LIBRARY, "LUT 库 / 模板 / 水印 / 颗粒（FR-60/61/63）",
+                { UiFlags.lutLibraryEnabled(c) },
+                { UiFlags.set(c, UiFlags.LUT_LIBRARY, it) }
+            ),
+            LabFlag(
+                UiFlags.LV_LUT, "实时监看 LUT 接口（FR-60，需真机走查）",
+                { UiFlags.lvLutEnabled(c) },
+                { UiFlags.set(c, UiFlags.LV_LUT, it) }
+            ),
+            LabFlag(
+                UiFlags.EXPORT_TEMPLATES, "自产相框模板（FR-61）",
+                { UiFlags.exportTemplatesEnabled(c) },
+                { UiFlags.set(c, UiFlags.EXPORT_TEMPLATES, it) }
+            ),
+            LabFlag(
+                UiFlags.EXPORT_CUSTOM_WATERMARK, "自定义水印（FR-61）",
+                { UiFlags.exportCustomWatermarkEnabled(c) },
+                { UiFlags.set(c, UiFlags.EXPORT_CUSTOM_WATERMARK, it) }
+            ),
+            LabFlag(
+                UiFlags.CROP_EXPORT, "裁剪 / 直线校正（FR-62）",
+                { UiFlags.cropExportEnabled(c) },
+                { UiFlags.set(c, UiFlags.CROP_EXPORT, it) }
+            ),
+            LabFlag(
+                UiFlags.EXPORT_GRAIN, "颗粒（FR-63）",
+                { UiFlags.exportGrainEnabled(c) },
+                { UiFlags.set(c, UiFlags.EXPORT_GRAIN, it) }
+            ),
+            LabFlag(
+                UiFlags.AF_ECHO_RECT, "对焦点按相机回显矩形绘制（FR-65）",
+                { UiFlags.afEchoRectEnabled(c) },
+                { UiFlags.set(c, UiFlags.AF_ECHO_RECT, it) }
+            ),
+            LabFlag(
+                UiFlags.BATCH_EXPORT, "批量出片队列（FR-76/78）",
+                { UiFlags.batchExportEnabled(c) },
+                { UiFlags.set(c, UiFlags.BATCH_EXPORT, it) }
+            ),
+            LabFlag(
+                UiFlags.PROGRESSIVE_HEADER, "渐进式头部探测（FR-81）",
+                { UiFlags.progressiveHeaderEnabled(c) },
+                { UiFlags.set(c, UiFlags.PROGRESSIVE_HEADER, it) }
+            ),
+            LabFlag(
+                UiFlags.ADAPTIVE_CHUNK, "自适应分块（FR-82）",
+                { UiFlags.adaptiveChunkEnabled(c) },
+                { UiFlags.set(c, UiFlags.ADAPTIVE_CHUNK, it) }
+            ),
+            LabFlag(
+                UiFlags.AP_LV_PROFILE_TIER, "AP 带宽不足自动降监看档位（FR-70）",
+                { UiFlags.apLvProfileTierEnabled(c) },
+                { UiFlags.set(c, UiFlags.AP_LV_PROFILE_TIER, it) }
+            ),
+            LabFlag(
+                UiFlags.TRANSFER_LV_POLICY, "传输↔监看让路（FR-85）",
+                { UiFlags.transferLvPolicyEnabled(c) },
+                { UiFlags.set(c, UiFlags.TRANSFER_LV_POLICY, it) }
             )
         )
     }

@@ -27,6 +27,9 @@ class LiveViewViewModel @Inject constructor(
     val cameraAfArea: StateFlow<CameraAfArea?> = liveViewManager.cameraAfArea
     val cameraAfBoxes: StateFlow<List<AfEcho.Box>> = liveViewManager.cameraAfBoxes
 
+    /** FR-72：回填解码上屏率（监看页每 50 帧调一次） */
+    fun reportDecodeRatio(ratio: Double) = liveViewManager.reportDecodeRatio(ratio)
+
     /** FR-74：监看 JPEG 分辨率（帧头解析结果），(0,0) = 未知 */
     val frameSize: StateFlow<Pair<Int, Int>> = liveViewManager.frameResolution
 

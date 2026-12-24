@@ -253,6 +253,14 @@ class LiveViewManager @Inject constructor(
     /** FR-70：本会话是否已自动降过档（只降一次，避免来回震荡） */
     @Volatile private var autoTierDowngraded = false
 
+    /** FR-72：最近一次解码上屏率（由监看页每 50 帧回填，供分诊区分"取帧慢/解码慢"） */
+    @Volatile var lastDecodeDeliveredRatio: Double = Double.NaN
+        private set
+
+    fun reportDecodeRatio(ratio: Double) {
+        lastDecodeDeliveredRatio = ratio
+    }
+
     /** FR-70：最后一次 AP 监看分诊结论（供 UI/日志） */
     @Volatile var lastApVerdict: com.nikonlink.app.shared.metrics.ApLvDiag.Verdict? = null
         private set
@@ -770,7 +778,8 @@ class LiveViewManager @Inject constructor(
                                         kbFrame = kbAvg,
                                         overrunPct = Double.NaN,
                                         lockSession = null,
-                                        lockStream = null
+                                        lockStream = null,
+                                        decodeDeliveredRatio = lastDecodeDeliveredRatio
                                     )
                                     maybeDowngradeTier(sample)
                                 }

@@ -234,6 +234,31 @@ class AppSettings @Inject constructor(
         get() = prefs.getInt("export_watermark_opacity", 85)
         set(value) = prefs.edit().putInt("export_watermark_opacity", value.coerceIn(0, 100)).apply()
 
+    /** FR-62：裁剪比例（CropMath.Aspect 名；空 = 不裁） */
+    var exportCropAspect: String
+        get() = prefs.getString("export_crop_aspect", "") ?: ""
+        set(value) = prefs.edit().putString("export_crop_aspect", value).apply()
+
+    /** FR-62：直线校正角度（-45..45 度；0 = 不校正） */
+    var exportStraighten: Int
+        get() = prefs.getInt("export_straighten", 0)
+        set(value) = prefs.edit().putInt("export_straighten", value.coerceIn(-45, 45)).apply()
+
+    /** FR-64a：已选 NP3 显示名（文件缓存到 filesDir/np3/active.np3） */
+    var exportNp3Name: String?
+        get() = prefs.getString("export_np3_name", null)
+        set(value) = prefs.edit().putString("export_np3_name", value).apply()
+
+    /** FR-64a：NP3 曲线（256 点，逗号分隔；空 = 不用） */
+    var exportNp3Curve: String?
+        get() = prefs.getString("export_np3_curve", null)
+        set(value) = prefs.edit().putString("export_np3_curve", value).apply()
+
+    /** FR-64a：NP3 曲线强度 0..100 */
+    var exportNp3Strength: Int
+        get() = prefs.getInt("export_np3_strength", 100)
+        set(value) = prefs.edit().putInt("export_np3_strength", value.coerceIn(0, 100)).apply()
+
     /** FR-63：颗粒强度 0..100（0 = 关） */
     var exportGrain: Int
         get() = prefs.getInt("export_grain", 0)

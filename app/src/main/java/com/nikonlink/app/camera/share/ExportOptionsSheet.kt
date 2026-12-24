@@ -12,6 +12,7 @@ import android.widget.SeekBar
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import com.nikonlink.app.R
+import com.nikonlink.app.camera.gallery.export.CropMath
 import com.nikonlink.app.camera.gallery.export.ExportTemplates
 import com.nikonlink.app.camera.gallery.export.LutLibrary
 import com.nikonlink.app.camera.gallery.export.LutStore
@@ -30,7 +31,9 @@ internal class ExportOptionsSheet(
     private val activity: AppCompatActivity,
     private val settings: AppSettings,
     private val store: LutStore,
-    private val onChanged: () -> Unit
+    private val onChanged: () -> Unit,
+    /** FR-64a：由 ShareActivity 提供文件选择（面板本身不持有 ActivityResult）。 */
+    private val onPickNp3: (() -> Unit)? = null
 ) {
 
     private val ctx get() = activity
@@ -64,17 +67,30 @@ internal class ExportOptionsSheet(
         scroll.addView(body)
         root.addView(scroll)
 
-        body.addView(sectionTitle("相框模板"))
-        body.addView(buildTemplateRow())
+        val ui = com.nikonlink.app.shared.ui.glass.UiFlags
+        if (ui.exportTemplatesEnabled(ctx)) {
+            body.addView(sectionTitle("相框模板"))
+            body.addView(buildTemplateRow())
+        }
+        if (ui.exportCustomWatermarkEnabled(ctx)) {
+            body.addView(sectionTitle("自定义水印"))
+            body.addView(buildWatermarkSection())
+        }
+        if (ui.exportGrainEnabled(ctx)) {
+            body.addView(sectionTitle("颗粒"))
+            body.addView(buildGrainSection())
+        }
 
-        body.addView(sectionTitle("自定义水印"))
-        body.addView(buildWatermarkSection())
-
-        body.addView(sectionTitle("颗粒"))
-        body.addView(buildGrainSection())
+        if (com.nikonlink.app.shared.ui.glass.UiFlags.cropExportEnabled(ctx)) {
+            body.addView(sectionTitle("裁剪 / 校正"))
+            body.addView(buildCropSection())
+        }
 
         body.addView(sectionTitle("LUT 库"))
         body.addView(buildLutSection())
+
+        body.addView(sectionTitle("NP3 优化校准（用户自有文件）"))
+        body.addView(buildNp3Section())
 
         root.addView(TextView(ctx).apply {
             text = "完成"
@@ -237,6 +253,58 @@ internal class ExportOptionsSheet(
         row.addView(tv)
         row.addView(bar)
         return row
+    }
+
+    // ─── 裁剪 / 校正 ───
+
+    private fun buildCropSection(): View {
+        val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        // 比例选择：写入 CropMath.Aspect 名 + 自动按源图比例修正（导出时按源图尺寸算）
+        val aspects = CropMath.Aspect.entries
+        val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+        aspects.forEach { a ->
+            row.addView(chip(a.label, settings.exportCropAspect == a.name) {
+                settings.exportCropAspect = if (settings.exportCropAspect == a.name) "" else a.name
+                rebuild()
+            })
+        }
+        col.addView(hScroll(row))
+        col.addView(seekRow("直线校正（度）", ((settings.exportStraighten + 45) ).coerceIn(0, 90), 0..90) {
+            settings.exportStraighten = it - 45
+        })
+        col.addView(TextView(ctx).apply {
+            text = "裁剪比例与校正在导出时按源图尺寸换算；任意角度将重新编码（无损仅限 90° 且 16 像素对齐）。"
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, captionPx())
+            setTextColor(ctx.getColor(R.color.text_tertiary))
+            setPadding(0, dp(4), 0, 0)
+        })
+        return col
+    }
+
+    // ─── NP3 ───
+
+    private fun buildNp3Section(): View {
+        val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        val current = settings.exportNp3Name
+        col.addView(TextView(ctx).apply {
+            text = if (current.isNullOrBlank()) "未导入（只支持用户自有 .NP3）" else "已选：$current"
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, captionPx())
+            setTextColor(ctx.getColor(R.color.text_secondary))
+        })
+        val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+        row.addView(chip("导入 NP3", false) { onPickNp3?.invoke() })
+        if (!current.isNullOrBlank()) {
+            row.addView(chip("清除", false) {
+                settings.exportNp3Name = null
+                settings.exportNp3Curve = null
+                rebuild()
+            })
+        }
+        col.addView(row)
+        col.addView(seekRow("曲线强度", settings.exportNp3Strength, 0..100) {
+            settings.exportNp3Strength = it
+        })
+        return col
     }
 
     // ─── LUT 库 ───

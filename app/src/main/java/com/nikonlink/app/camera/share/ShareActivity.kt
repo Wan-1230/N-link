@@ -27,7 +27,9 @@ import com.nikonlink.app.R
 import com.nikonlink.app.camera.gallery.CameraFileFormat
 import androidx.activity.result.contract.ActivityResultContracts
 import com.nikonlink.app.camera.gallery.PreviewShareExporter
+import com.nikonlink.app.camera.gallery.export.CropMath
 import com.nikonlink.app.camera.gallery.export.CubeLut
+import com.nikonlink.app.camera.gallery.export.Np3
 import com.nikonlink.app.camera.gallery.export.ExportStyle
 import com.nikonlink.app.camera.gallery.export.ExportQueue
 import com.nikonlink.app.camera.gallery.export.ExportTemplates
@@ -160,6 +162,33 @@ class ShareActivity : AppCompatActivity() {
         }
     }
 
+    /** FR-64a：导入用户自有 .NP3（只解析曲线，不做相机写入）。 */
+    private val np3Launcher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@registerForActivityResult
+        lifecycleScope.launch {
+            val parsed = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: return@runCatching null
+                    Np3.parse(bytes)
+                }.getOrNull()
+            }
+            if (parsed == null || !parsed.hasCurve) {
+                NlFeedback.show(this@ShareActivity, "不是有效的 NP3，或没有可用的色调曲线")
+                return@launch
+            }
+            runCatching {
+                val dir = File(filesDir, "np3").apply { mkdirs() }
+                val name = Np3.nameFromFile(uri.lastPathSegment ?: "preset.NP3")
+                File(dir, "active.np3").writeText(parsed.curve.joinToString(","))
+                settings.exportNp3Name = name
+                settings.exportNp3Curve = parsed.curve.joinToString(",")
+            }
+            NlFeedback.show(this@ShareActivity, "已导入：${parsed.name}")
+            onOptionsChanged()
+        }
+    }
+
     /** FR-51：用户自备 .cube，本地解析；只缓存一份到 filesDir/luts/active.cube。 */
     private val lutLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@registerForActivityResult
@@ -278,13 +307,25 @@ class ShareActivity : AppCompatActivity() {
                 .onFailure { NlFeedback.show(this, "没有可用的文件夹选择器") }
         }
         binding.btnMoreOptions.setOnClickListener {
-            ExportOptionsSheet(this, settings, lutStore) { onOptionsChanged() }.show()
+            ExportOptionsSheet(this, settings, lutStore, { onOptionsChanged() }, { np3Launcher.launch(arrayOf("*/*")) }).show()
         }
-        // v4.1 闸门默认关：关着时不露出新入口，现行为与 v3.5.0 一致
-        val libOn = UiFlags.lutLibraryEnabled(this)
-        binding.btnMoreOptions.visibility = if (libOn) View.VISIBLE else View.GONE
-        binding.tvOptionsSummary.visibility = if (libOn) View.VISIBLE else View.GONE
-        binding.btnImportLutFolder.visibility = if (libOn) View.VISIBLE else View.GONE
+        // v4.1 闸门默认关：关着时不露出新入口，现行为与 v3.5.0 一致。
+        // 四个闸门任一打开就显示面板（面板内部再按各闸门灰掉对应段）。
+        val anyV41 = UiFlags.lutLibraryEnabled(this) ||
+            UiFlags.exportTemplatesEnabled(this) ||
+            UiFlags.exportCustomWatermarkEnabled(this) ||
+            UiFlags.exportGrainEnabled(this) ||
+            UiFlags.cropExportEnabled(this)
+        binding.btnMoreOptions.visibility = if (anyV41) View.VISIBLE else View.GONE
+        binding.tvOptionsSummary.visibility = if (anyV41) View.VISIBLE else View.GONE
+        binding.btnImportLutFolder.visibility =
+            if (UiFlags.lutLibraryEnabled(this)) View.VISIBLE else View.GONE
+        binding.tvLutName.visibility =
+            if (UiFlags.lutLibraryEnabled(this)) View.VISIBLE else View.GONE
+        binding.btnImportLut.visibility =
+            if (UiFlags.lutLibraryEnabled(this)) View.VISIBLE else View.GONE
+        binding.btnClearLut.visibility =
+            if (UiFlags.lutLibraryEnabled(this)) View.VISIBLE else View.GONE
         binding.btnClearLut.setOnClickListener {
             lut = null
             lutName = null
@@ -337,7 +378,9 @@ class ShareActivity : AppCompatActivity() {
     }
 
     private fun refreshOptionsSummary() {
-        if (!UiFlags.lutLibraryEnabled(this)) return
+        val anyV41 = UiFlags.lutLibraryEnabled(this) || UiFlags.exportTemplatesEnabled(this) ||
+            UiFlags.exportCustomWatermarkEnabled(this) || UiFlags.exportGrainEnabled(this)
+        if (!anyV41) return
         val tpl = settings.exportTemplateId.takeIf { it.isNotBlank() }
             ?.let { ExportTemplates.byId(it)?.displayName }
         val wm = settings.exportWatermarkText.takeIf { it.isNotBlank() }
@@ -376,13 +419,27 @@ class ShareActivity : AppCompatActivity() {
         } else null
         val grain = if (UiFlags.exportGrainEnabled(this)) settings.exportGrain.coerceIn(0, 100) else 0
         val strength = if (UiFlags.lutLibraryEnabled(this)) lutStrength else 1f
+        // FR-62：裁剪比例按源图尺寸换算（这里只知道比例名，像素换算在导出侧用真实尺寸做）
+        val cropAspect = if (UiFlags.cropExportEnabled(this)) {
+            runCatching { CropMath.Aspect.valueOf(settings.exportCropAspect) }.getOrNull()
+        } else null
+        val straighten = if (UiFlags.cropExportEnabled(this)) settings.exportStraighten.toFloat() else 0f
+        // FR-64a：NP3 曲线（存成逗号串，读回时解析）
+        val np3Curve = settings.exportNp3Curve
+            ?.split(',')?.mapNotNull { it.trim().toIntOrNull() }?.toIntArray()
+            ?.takeIf { it.size == 256 }
+        val np3Strength = settings.exportNp3Strength.coerceIn(0, 100) / 100f
         return PreviewShareExporter.ExportOptions(
             style = style,
             lut = lut,
             lutStrength = strength,
             template = tpl,
             watermark = wm,
-            grain = grain
+            grain = grain,
+            cropAspect = cropAspect,
+            straighten = straighten,
+            np3Curve = np3Curve,
+            np3Strength = np3Strength
         )
     }
 

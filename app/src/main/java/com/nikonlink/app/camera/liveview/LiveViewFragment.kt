@@ -113,6 +113,9 @@ class LiveViewFragment : Fragment() {
     /** B1：帧解码器（解码跑在专属单线程，不占主线程） */
     private var frameDecoder: LvFrameDecoder? = null
 
+    /** FR-72：解码计数窗口（每 50 帧回填一次上屏率） */
+    private var decodeTick = 0
+
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
         _binding = FragmentLiveviewBinding.inflate(inflater, container, false)
         return binding.root
@@ -1030,6 +1033,12 @@ class LiveViewFragment : Fragment() {
             // C1：斑马纹与峰值共用这一次降采样。关着时零开销（与直方图同一约定）；
             // 用 analysisOn 而不是分别判断，避免两个都开时把同一张位图采两遍。
             if (analysisOn) b.viewGridOverlay.setAnalysisFrame(bitmap)
+            // FR-72：每 50 帧把解码上屏率回填给 Manager（分诊用来区分"取帧慢/解码慢"）
+            decodeTick++
+            if (decodeTick >= 50) {
+                decodeTick = 0
+                frameDecoder?.counters()?.let { viewModel.reportDecodeRatio(it.deliveredRatio) }
+            }
         }
         frameDecoder?.start()
         binding.ivLiveView.post { updateDecodeTargetSize() }

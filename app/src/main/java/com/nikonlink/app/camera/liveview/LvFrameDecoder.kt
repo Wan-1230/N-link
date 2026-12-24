@@ -108,6 +108,19 @@ class LvFrameDecoder(
             "src=${srcWidth}x${srcHeight} target=${targetWidth}x${targetHeight} sample=$sample"
     }
 
+    /** FR-72：结构化计数（供 `lv_ap_rate` 的 decode 段与分诊判断"解码慢"）。 */
+    data class Counters(val submitted: Int, val delivered: Int, val sample: Int) {
+        /** 上屏率；未提交时为 1（不误报）。 */
+        val deliveredRatio: Double
+            get() = if (submitted <= 0) 1.0 else delivered.toDouble() / submitted
+    }
+
+    fun counters(): Counters = Counters(
+        submitted = submitted.get(),
+        delivered = delivered.get(),
+        sample = LvFrameDecodeOptions.sampleSizeFor(srcWidth, srcHeight, targetWidth, targetHeight)
+    )
+
     private fun decode(data: ByteArray): Bitmap? {
         val start = LvFrame.findJpegStart(data)
         val length = data.size - start
