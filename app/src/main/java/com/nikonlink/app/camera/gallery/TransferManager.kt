@@ -90,6 +90,9 @@ class TransferManager @Inject constructor(
 
     /** FR-83：能力快照（诊断用，不参与决策）。 */
     @Volatile private var lastCapabilityLog: String = ""
+
+    /** FR-86：会话内「抖了一下但同会话重试成功」的次数（用于分诊真断链/瞬时抖动）。 */
+    private val transientDisconnects = java.util.concurrent.atomic.AtomicInteger(0)
     companion object {
         private const val TAG = "TransferMgr"
         // 大分块降低每字节往返开销（4MB/RTT），失败时减半降级到 1MB，
@@ -373,6 +376,14 @@ class TransferManager @Inject constructor(
         ) {
             runCatching { pause() }
         }
+    }
+
+    /** FR-86：本次会话累计的瞬时抖动次数（含通道回退成功）。 */
+    fun transientDisconnectCount(): Int = transientDisconnects.get()
+
+    /** FR-86：会话开始时清零（幂等）。 */
+    fun resetTransientDisconnects() {
+        transientDisconnects.set(0)
     }
 
     fun isBulkTransferRunning(): Boolean {
@@ -940,6 +951,12 @@ class TransferManager @Inject constructor(
                 val fallback = fallbackOf(currentTransport())
                 if (fallback != null && fallback.isConnected) {
                     postMessage("主通道传输失败，已自动切换到 ${if (fallback === usbTransport) "USB" else "WiFi"} 重试")
+                    transientDisconnects.incrementAndGet()
+                    eventLogger.event(
+                        "xfer_transient_disconnect",
+                        "handle" to file.handle,
+                        "from" to channelName(currentTransport())
+                    )
                     eventLogger.event(
                         "channel_fallback",
                         "from" to channelName(currentTransport()),

@@ -22,7 +22,7 @@ object DiagnosticSummary {
      * 值不含空格：本文件的规则只依赖短字段，长文本（detail）不解析。
      */
     private val KV = Regex(
-        """\b(reason|stage|channel|ms|probes|revisits|outcome|overrun|kb_frame|ms_frame|code|op|phase|caps|registered|lock_session|lock_stream|freq|mbps|written|delivered|submitted)="?([^\s"]*)"""
+        """\b(reason|stage|channel|ms|probes|revisits|outcome|overrun|kb_frame|ms_frame|code|op|phase|caps|registered|lock_session|lock_stream|freq|mbps|written|delivered|submitted|kind|ex)="?([^\s"]*)"""
     )
 
     /** 单次导出的解析上限：3×512KB 环最多几万行，够用且防止异常输入拖死。 */
@@ -32,7 +32,8 @@ object DiagnosticSummary {
     private val KNOWN_PHASES = setOf(
         "conn_result", "hostreg", "net_req", "wlan_drop",
         "metric_transfer", "metric_lv", "ptp_tx", "data_fail",
-        "lv_ap_rate", "ap_wifi", "lv_profile_write", "ap_lv_diag"
+        "lv_ap_rate", "ap_wifi", "lv_profile_write", "ap_lv_diag",
+        "xfer_capability", "xfer_64bit", "xfer_transient_disconnect", "channel_fallback"
     )
 
     /**
@@ -74,6 +75,10 @@ object DiagnosticSummary {
         var apFreq = 0
         var apMbps = 0
         var apProfileWritten: Boolean? = null
+        var xUnsupportedPartial = 0
+        var xBeyond32 = 0
+        var xTransient = 0
+        var xFallback = 0
         val ptpNonOk = LinkedHashMap<String, Int>()
 
         var foundAny = false
@@ -135,6 +140,14 @@ object DiagnosticSummary {
                 "lv_profile_write" -> {
                     kv["written"]?.let { apProfileWritten = it == "true" }
                 }
+                "xfer_capability" -> {
+                    if (kv["kind"] == "unsupported_partial") xUnsupportedPartial++
+                }
+                "xfer_64bit" -> {
+                    if (kv["ex"] == "false") xBeyond32++
+                }
+                "xfer_transient_disconnect" -> xTransient++
+                "channel_fallback" -> xFallback++
                 "ptp_tx", "data_fail" -> {
                     val code = kv["code"] ?: continue
                     if (code != "0x2001") ptpNonOk[code] = (ptpNonOk[code] ?: 0) + 1
@@ -195,6 +208,21 @@ object DiagnosticSummary {
                     )
                 )
                 appendLine("  AP 监看分诊：${verdict.text}")
+            }
+            // FR-86：图传分诊（有任一事件才输出）
+            val xferKnown = xUnsupportedPartial + xBeyond32 + xTransient + xFallback + transferIncomplete > 0
+            if (xferKnown) {
+                val v = com.nikonlink.app.camera.gallery.XferDiag.diagnose(
+                    com.nikonlink.app.camera.gallery.XferDiag.Sample(
+                        unsupportedPartial = xUnsupportedPartial,
+                        beyond32Bit = xBeyond32,
+                        transientDisconnect = xTransient,
+                        channelFallback = xFallback,
+                        incomplete = transferIncomplete,
+                        total = transferTotal
+                    )
+                )
+                appendLine("  图传分诊：${v.text}")
             }
             if (ptpNonOk.isNotEmpty()) {
                 appendLine("  PTP 非 OK 响应：" + top(ptpNonOk, 3).joinToString("  ") { "${it.first}×${it.second}" } +

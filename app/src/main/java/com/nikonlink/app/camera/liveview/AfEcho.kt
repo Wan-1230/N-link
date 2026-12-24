@@ -43,10 +43,14 @@ object AfEcho {
         for (a in info.afAreas) {
             val r = info.normalizedRect(a) ?: continue
             val rotated = rotateRect(r, info.rotation)
-            val kind = when (a.role) {
-                LiveViewHeader.AfRole.TRACKING -> Kind.TRACKING
-                LiveViewHeader.AfRole.SUBJECT_DETECTION -> Kind.SUBJECT
-                LiveViewHeader.AfRole.PRIMARY_CONTROL -> Kind.PRIMARY
+            // FR-67：模式语义统一由 AfModeMap 决定（单点/主体/跟踪三态），
+            // 角色判定（role）只用来区分主/次框，不重复解释 afMode。
+            val mode = AfModeMap.frameMode(info.afMode)
+            val kind = when {
+                a.role == LiveViewHeader.AfRole.TRACKING -> Kind.TRACKING
+                a.role == LiveViewHeader.AfRole.SUBJECT_DETECTION -> Kind.SUBJECT
+                mode == AfModeMap.FrameMode.AUTO_TRACK && a.index == info.selectedAfIndex -> Kind.TRACKING
+                a.role == LiveViewHeader.AfRole.PRIMARY_CONTROL -> Kind.PRIMARY
                 else -> Kind.SECONDARY
             }
             out.add(
