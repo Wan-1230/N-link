@@ -844,6 +844,7 @@ class SettingsFragment : Fragment(), GlassInsetAware {
      */
     private fun buildEvidencePack(): String {
         val af = runCatching { liveViewManager.afCalibrationVerdicts() }.getOrDefault(emptyList())
+        val matrix = runCatching { liveViewManager.afConsistencyMatrix() }.getOrDefault(emptyMap())
         val profile = runCatching { liveViewManager.lvProfileSnapshot() }
             .getOrDefault(com.nikonlink.app.camera.liveview.LvProfileTier.Profile())
         val ap = runCatching { liveViewManager.lastApVerdict }.getOrNull()
@@ -860,6 +861,7 @@ class SettingsFragment : Fragment(), GlassInsetAware {
                 capturedAt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
                     .format(java.util.Date()),
                 afCalibration = af,
+                afMatrix = matrix,
                 lvProfile = profile,
                 apVerdict = ap,
                 decodeMs = decodeMs,

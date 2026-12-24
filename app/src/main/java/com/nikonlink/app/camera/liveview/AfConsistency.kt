@@ -34,7 +34,12 @@ object AfConsistency {
         /** 当时的缩放倍率（1.0 = 未放大）；只记录，不参与判定 */
         val zoom: Float = 1f,
         /** 当时的帧头旋转（0/90/180/270） */
-        val rotation: Int = 0
+        val rotation: Int = 0,
+        /**
+         * 分组标签（`"3.0x 横屏 单点"` 这种）。为空时由 [evaluate] 视为同一组。
+         * 矩阵按它分组，所以它必须与 `matrix()` 里 `Cell` 的拼法一致。
+         */
+        val group: String = ""
     )
 
     data class Verdict(

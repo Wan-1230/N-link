@@ -60,7 +60,6 @@ class CameraParameterManager @Inject constructor(
          * （例如某些固件对枚举属性报了连续区间，解析错位后 count 会是个大数）。
          */
         private const val MAX_ENUM_COUNT = 64
-
         /**
          * FR-71（ADR-001 方案 B）：监看期间事件驱动重读的最小间隔。
          *

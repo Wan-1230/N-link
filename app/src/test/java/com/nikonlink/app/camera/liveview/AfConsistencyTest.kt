@@ -89,4 +89,24 @@ class AfConsistencyTest {
         assertTrue(text.contains("| STA 1.0x 横屏 单点 | 失败 |"))
         assertTrue(text.contains("| USB 1.0x 横屏 单点 | 未跑 |"))
     }
+
+    @Test
+    fun `分组标签与矩阵格子拼法一致`() {
+        // 这是「跑了却显示未跑」的唯一防线：现场攒样本时用的是
+        // "$channel $zoomText $orientation $mode" 拼法，矩阵生成也必须是同一套。
+        val all = AfConsistency.matrix(zooms = listOf(1f), orientations = listOf("横屏"), afModes = listOf("单点"))
+        val cell = all.first { it.channel == "AP" }
+        assertEquals("AP 1.0x 横屏 单点", cell.label)
+        // 现场侧的拼法（与 LiveViewManager.recordAfConsistencySample 一致）
+        val zoom = 1f
+        val zoomText = if (zoom % 1f == 0f) "${zoom.toInt()}.0x" else "${zoom}x"
+        val onSite = "AP $zoomText 横屏 单点"
+        assertEquals(cell.label, onSite)
+    }
+
+    @Test
+    fun `3 倍缩放拼出 3x 而不是 3dot0x`() {
+        val all = AfConsistency.matrix()
+        assertTrue(all.any { it.label.contains("3.0x") })
+    }
 }

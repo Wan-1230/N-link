@@ -45,6 +45,15 @@ class LiveViewManager @Inject constructor(
     companion object {
         private const val TAG = "LiveViewMgr"
 
+        /**
+         * FR-68：一致性矩阵样本上限。
+         *
+         * 一条样本 = 4 个 float + 4 个 int + 一个短字符串，约 60B；200 条约 12KB。
+         * 矩阵满跑是 54 格 × 建议 5 次 = 270 条，取 200 是「够覆盖主要格、但不会
+         * 因为长时间挂着监看无限增长」的折中：满了丢最旧的（`poll()`）。
+         */
+        private const val AF_MATRIX_MAX_SAMPLES = 200
+
         /** ~15fps，预留保活通道余量防断联；也是 FR-01 掉帧率的判定阈值（同源，勿在此处改数值）。 */
         private const val FRAME_INTERVAL_MS = BaselineMetrics.LV_TARGET_INTERVAL_MS
 
@@ -250,8 +259,7 @@ class LiveViewManager @Inject constructor(
     private val _cameraAfBoxes = MutableStateFlow<List<AfEcho.Box>>(emptyList())
     val cameraAfBoxes: StateFlow<List<AfEcho.Box>> = _cameraAfBoxes.asStateFlow()
 
-    /** FR-70：上次回读到的 0xD1AC 档位域（用于分诊后按档降尺寸） */
-    @Volatile private var lastLvProfile: LvProfileTier.Profile = LvProfileTier.Profile()
+    /** FR-70：上次回读到的 0xD1AC 档位域（用于分诊后按档降尺寸） */    @Volatile private var lastLvProfile: LvProfileTier.Profile = LvProfileTier.Profile()
 
     /**
      * FR-74：监看档位（`0xD1AC` 当前值）—— 供监看页性能行显示。
@@ -269,6 +277,15 @@ class LiveViewManager @Inject constructor(
     /** FR-66：最近一次标定结论（null = 尚未评估） */
     @Volatile var lastAfCalibration: List<AfCalibration.Verdict>? = null
         private set
+
+    /**
+     * FR-68：本会话攒下的「下发坐标 ↔ 回显框」配对（最多 [AF_MATRIX_MAX_SAMPLES] 条）。
+     *
+     * 为什么要在运行时攒：矩阵的每一格需要「点一下 → 看框落在哪」，
+     * 让人手动抄 54 格既容易错也跑不完。这里顺手记录下来，出证据包时就能直接算。
+     * 上限 200 条：一条 6 个 float + 2 个 int，200 条不到 8KB，不会因为开着监看就长内存。
+     */
+    private val afConsistencySamples = java.util.concurrent.ConcurrentLinkedQueue<AfConsistency.Pair>()
 
     /** FR-72：最近一次解码上屏率（由监看页每 50 帧回填，供分诊区分"取帧慢/解码慢"） */
     @Volatile var lastDecodeDeliveredRatio: Double = Double.NaN
@@ -1066,13 +1083,20 @@ class LiveViewManager @Inject constructor(
         _cameraAfArea.value = next
         afEchoSeen = true
 
-        if (now - lastAfLogMs < AF_AF_LOG_INTERVAL_MS) return
-        lastAfLogMs = now
+        // FR-68：攒一致性矩阵样本。必须用**下发坐标归一化后**与**回显框**这对数据，
+        // 而不是点击的屏幕坐标 —— 后者中间还有 fitCenter/旋转/缩放三层换算，
+        // 把换算误差算进「一致性」里就测不出协议层是否对齐。
+        // 注意：这一句必须在下面的日志节流 `return` 之前，
+        // 否则「回显稳定不再写日志」之后的点击就都攒不到样本了。
         val cmdNorm = if (lastAfCommandX >= 0) {
             info.normalizedCoord(lastAfCommandX, lastAfCommandY)
         } else {
             null
         }
+        recordAfConsistencySample(info, rect, cmdNorm)
+
+        if (now - lastAfLogMs < AF_AF_LOG_INTERVAL_MS) return
+        lastAfLogMs = now
         eventLogger.event(
             "af_indicator",
             "mode" to "camera_area",
@@ -1527,6 +1551,60 @@ class LiveViewManager @Inject constructor(
 
     /** FR-66：结构化的标定结论（供证据包装订；未评估时为空表）。 */
     fun afCalibrationVerdicts(): List<AfCalibration.Verdict> = lastAfCalibration ?: emptyList()
+
+    /**
+     * FR-68：把攒下的样本按格分组判定。
+     *
+     * 分组 key 直接取样本自带的分组标签（`channel zoom 朝向 AF模式`），
+     * 与 `AfConsistency.Cell.label` 同一套拼法 —— 否则会出现
+     * 「跑了 20 格但报告说 0 格」这种自相矛盾。
+     */
+    fun afConsistencyMatrix(): Map<String, AfConsistency.Verdict> {
+        val samples = afConsistencySamples.toList()
+        if (samples.isEmpty()) return emptyMap()
+        val channel = channelName()
+        return samples
+            .groupBy { "$channel ${it.group}" }
+            .mapValues { (_, v) -> AfConsistency.evaluate(v) }
+    }
+
+    /** FR-68：清空矩阵样本（换机型/换通道后重跑时用）。 */
+    fun clearAfConsistencySamples() = afConsistencySamples.clear()
+
+    private fun recordAfConsistencySample(
+        info: LiveViewHeader.Info,
+        rect: LiveViewHeader.NormalizedRect,
+        cmdNorm: Pair<Float, Float>?
+    ) {
+        // 没有下发坐标（比如相机自己移动了 AF 区）时没有可比对象，不记
+        val tap = cmdNorm ?: return
+        if (rect.width <= 0f || rect.height <= 0f) return
+        if (afConsistencySamples.size >= AF_MATRIX_MAX_SAMPLES) afConsistencySamples.poll()
+        val modeName = when (AfModeMap.frameMode(info.afMode)) {
+            AfModeMap.FrameMode.SUBJECT -> "主体"
+            AfModeMap.FrameMode.AUTO_TRACK -> "跟踪"
+            else -> "单点"
+        }
+        val zoom = _zoomLevel.value
+        val zoomText = if (zoom % 1f == 0f) "${zoom.toInt()}.0x" else "${zoom}x"
+        val orientation = if (info.rotation in 90..270) "竖屏" else "横屏"
+        afConsistencySamples.add(
+            AfConsistency.Pair(
+                tapX = tap.first,
+                tapY = tap.second,
+                echo = rect,
+                zoom = zoom,
+                rotation = info.rotation,
+                group = "$zoomText $orientation $modeName"
+            )
+        )
+    }
+
+    private fun channelName(): String = when {
+        usbPtpManager.isConnected() -> "USB"
+        apConnection.isConnected() -> "AP"
+        else -> "STA"
+    }
 
     /** FR-70：结构化的档位域（供证据包装订）。 */
     fun lvProfileSnapshot(): LvProfileTier.Profile = lastLvProfile
