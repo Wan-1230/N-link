@@ -1238,8 +1238,14 @@ class TransferManager @Inject constructor(
                 }
                 val blockMs = System.currentTimeMillis() - blockStart
                 runCatching { out.flush() }
-                val wrote = if (result == null) -1L else (fos.channel.size() - before)
-                if (wrote < 0L) {
+                // FR-80/84：偏移记账统一走 ChunkLedger（纯函数、可单测）。
+                // 三个判定的依据都写在那个类里：不能用 File.length()、失败块的半截要截回、
+                // 相机 OK 但零字节是文件尾而不是错误。
+                val settled = ChunkLedger.settle(before, fos.channel.size(), commandOk = result != null)
+                val wrote = settled.written
+                if (settled.outcome == ChunkLedger.Outcome.TRUNCATED_RETRY ||
+                    settled.outcome == ChunkLedger.Outcome.FAILED_NO_WRITE
+                ) {
                     // 命令失败前可能已经落了半块数据：截回分块起点，下一次续传
                     // 才不会被"旧偏移 + 新追加"拼出重复字节。
                     if (fos.channel.size() > before) {
@@ -1265,14 +1271,16 @@ class TransferManager @Inject constructor(
                 }
                 chunker?.onBlock(ok = true, elapsedMs = blockMs, bytes = wrote.toInt())
                 chunker?.let { c -> if (c.current != chunkSize) chunkSize = c.current }
-                if (wrote == 0L) break  // 相机返回 OK 但无新数据，视为文件尾
+                // 相机返回 OK 但无新数据 → 文件尾（ChunkLedger 已把它与「失败」分开）
+                if (settled.outcome == ChunkLedger.Outcome.END_OF_FILE) break
 
-                totalReceived = fos.channel.size()
+                totalReceived = settled.nextOffset
                 onProgress?.invoke(totalReceived, file.size)
             }
         }
 
-        if (totalReceived >= file.size) return DownloadOutcome.Complete
+        // FR-80：用 >= 而不是 == —— 相机有时在末尾多回填充字节，用等号判会永远取不完
+        if (ChunkLedger.isComplete(totalReceived, file.size)) return DownloadOutcome.Complete
 
         // 部分传输完全不支持、或文件大到 32 位续传范围之外时，清掉占位文件后整文件下载。
         // GetObject 没有 offset 参数，因此 >2GB 文件走这条路是安全的（只是不能续传）。
