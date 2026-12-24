@@ -37,7 +37,10 @@ class LiveViewManager @Inject constructor(
     private val apLinkLocks: com.nikonlink.app.device.ap.ApLinkLocks,
     private val connFlags: com.nikonlink.app.device.connect.ConnFlags,
     private val eventLogger: AppEventLogger,
-    private val baselineMetrics: BaselineMetrics
+    private val baselineMetrics: BaselineMetrics,
+    /** FR-85：只读传输状态 + 请求暂停（不反向依赖，TransferManager 不引用本类）。 */
+    private val transferManager: com.nikonlink.app.camera.gallery.TransferManager,
+    @dagger.hilt.android.qualifiers.ApplicationContext private val appContext: android.content.Context
 ) {
     companion object {
         private const val TAG = "LiveViewMgr"
@@ -244,6 +247,10 @@ class LiveViewManager @Inject constructor(
     private val _cameraAfBoxes = MutableStateFlow<List<AfEcho.Box>>(emptyList())
     val cameraAfBoxes: StateFlow<List<AfEcho.Box>> = _cameraAfBoxes.asStateFlow()
 
+    /** FR-74：监看 JPEG 分辨率（帧头解析），(0,0) = 未知；供监看页显示 */
+    private val _frameResolution = MutableStateFlow(0 to 0)
+    val frameResolution: StateFlow<Pair<Int, Int>> = _frameResolution.asStateFlow()
+
     /**
      * 快门黑帧抑制窗口（epoch ms）。相机在曝光瞬间会回一帧全黑/近黑 JPEG，
      * App 原样上屏就是用户看到的“瞬间黑框全屏”。只在窗口内丢弃黑帧、保留上一帧；
@@ -336,6 +343,17 @@ class LiveViewManager @Inject constructor(
             _liveViewState.value = LiveViewState.ERROR
             _errorMessage.value = "相机尚未连接，请先完成配对"
             return false
+        }
+
+        // FR-85：传输与监看抢同一条串行命令通道（AP 尤重）。开播前若仍有任务在跑，
+        // 请求「暂停于当前项」——当前文件完整落盘，后续排队不启动，避免双向下卡顿。
+        // 闸门关时这一段整体跳过，行为与 v3.5.0 一致。
+        if (com.nikonlink.app.shared.ui.glass.UiFlags.transferLvPolicyEnabled(appContext)) {
+            if (transferManager.isBulkTransferRunning()) {
+                transferManager.pauseAfterCurrent()
+                eventLogger.event("lv_transfer_yield", "paused_after_current" to true)
+                _errorMessage.value = "传输进行中：已请求在当前文件完成后暂停，稍候再进入监看"
+            }
         }
 
         _liveViewState.value = LiveViewState.STARTING
@@ -588,6 +606,7 @@ class LiveViewManager @Inject constructor(
         recentFrameSizes.clear()
         _cameraAfArea.value = null
         _cameraAfBoxes.value = emptyList()
+        _frameResolution.value = 0 to 0
         // 停止监看后退出无线控制模式，恢复原曝光程序模式
         restoreExposureModeIfNeeded()
         Timber.tag(TAG).i("Live View stopped")
@@ -871,6 +890,8 @@ class LiveViewManager @Inject constructor(
         val info = LiveViewHeader.parse(data) ?: return
         lastHeaderParseMs = now
         liveViewHeader = info
+        val resolution = info.jpegWidth to info.jpegHeight
+        if (_frameResolution.value != resolution) _frameResolution.value = resolution
 
         val key = "${info.majorVersion}.${info.minorVersion}:" +
             "${info.wholeWidth}x${info.wholeHeight}"

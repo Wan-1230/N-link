@@ -363,6 +363,18 @@ class TransferManager @Inject constructor(
      * —— 这就是「全屏页单张很快、网格批量下载每张都慢」的成因。
      * 关掉 [ConnFlags.TRANSFER_THUMB_YIELD] 后恒为 false，回到抢占通道的旧行为。
      */
+    /**
+     * FR-85：请求「当前项完成后暂停」——复用既有 [pauseTransfer] 语义，
+     * 唯一区别是幂等且不打断正在写的块。监看开播前由 LiveViewManager 调用。
+     */
+    fun pauseAfterCurrent() {
+        if (_transferState.value is TransferState.Downloading ||
+            _queue.value.any { it.status == TransferTaskStatus.PENDING }
+        ) {
+            runCatching { pause() }
+        }
+    }
+
     fun isBulkTransferRunning(): Boolean {
         if (!connFlags.isEnabled(ConnFlags.TRANSFER_THUMB_YIELD)) return false
         if (_transferState.value is TransferState.Downloading) return true

@@ -1042,7 +1042,10 @@ class LiveViewFragment : Fragment() {
         viewLifecycleOwner.lifecycleScope.launch {
             combine(viewModel.fps, viewModel.latency) { fps, latency -> fps to latency }
                 .collect { (fps, latency) ->
-                    binding.tvPerformance.text = "$fps FPS · $latency ms"
+                    // FR-74：分辨率来自帧头（jpegWidth×Height），帧头未到时只显示帧率/延迟
+                    val size = viewModel.frameSize.value
+                    val sizeText = if (size.first > 0) " · ${size.first}×${size.second}" else ""
+                    binding.tvPerformance.text = "$fps FPS · $latency ms$sizeText"
                 }
         }
 

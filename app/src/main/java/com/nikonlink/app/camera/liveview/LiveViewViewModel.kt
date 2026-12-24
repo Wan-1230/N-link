@@ -27,6 +27,9 @@ class LiveViewViewModel @Inject constructor(
     val cameraAfArea: StateFlow<CameraAfArea?> = liveViewManager.cameraAfArea
     val cameraAfBoxes: StateFlow<List<AfEcho.Box>> = liveViewManager.cameraAfBoxes
 
+    /** FR-74：监看 JPEG 分辨率（帧头解析结果），(0,0) = 未知 */
+    val frameSize: StateFlow<Pair<Int, Int>> = liveViewManager.frameResolution
+
     /**
      * 本 VM 在监看会话里的宿主标识（A5/S1）。
      *

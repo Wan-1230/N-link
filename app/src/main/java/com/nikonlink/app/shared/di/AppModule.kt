@@ -190,11 +190,13 @@ object AppModule {
         apLinkLocks: com.nikonlink.app.device.ap.ApLinkLocks,
         connFlags: com.nikonlink.app.device.connect.ConnFlags,
         eventLogger: AppEventLogger,
-        baselineMetrics: com.nikonlink.app.shared.metrics.BaselineMetrics
+        baselineMetrics: com.nikonlink.app.shared.metrics.BaselineMetrics,
+        transferManager: com.nikonlink.app.camera.gallery.TransferManager,
+        @ApplicationContext context: Context
     ): LiveViewManager =
         LiveViewManager(
             ptpSessionManager, usbPtpManager, apConnection, apLinkLocks, connFlags,
-            eventLogger, baselineMetrics
+            eventLogger, baselineMetrics, transferManager, context
         )
 
     @Provides
