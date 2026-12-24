@@ -29,6 +29,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import com.nikonlink.app.camera.gallery.PreviewShareExporter
 import com.nikonlink.app.camera.gallery.export.CubeLut
 import com.nikonlink.app.camera.gallery.export.ExportStyle
+import com.nikonlink.app.camera.gallery.export.ExportQueue
 import com.nikonlink.app.camera.gallery.export.ExportTemplates
 import com.nikonlink.app.camera.gallery.export.LutStore
 import com.nikonlink.app.camera.gallery.export.WatermarkSpec
@@ -132,6 +133,7 @@ class ShareActivity : AppCompatActivity() {
     private var lutStrength: Float = 1f
     private var preparedOptions: PreviewShareExporter.ExportOptions? = null
     private lateinit var lutStore: LutStore
+    private var exportQueue: ExportQueue? = null
     private var pending: Pending? = null
     private var targets: List<Target> = emptyList()
 
@@ -507,7 +509,11 @@ class ShareActivity : AppCompatActivity() {
 
         val optionsSnapshot = currentExportOptions()
         prepareJob = lifecycleScope.launch {
-            val outcome = prepareAll(optionsSnapshot)
+            val outcome = if (UiFlags.batchExportEnabled(this@ShareActivity)) {
+                prepareAllQueued(optionsSnapshot)
+            } else {
+                prepareAll(optionsSnapshot)
+            }
             if (!isActive) return@launch
             preparing = false
             binding.prepareBox.visibility = View.GONE
@@ -597,6 +603,73 @@ class ShareActivity : AppCompatActivity() {
         return PrepareOutcome(uris, skipped, failed, failures, gpsMissing, gpsUnreadable)
     }
 
+    /**
+     * FR-76：批量出片（队列版）。与 [prepareAll] 同一条导出链，只是把循环交给 [ExportQueue]：
+     * 逐张状态可见、可「暂停于当前项」、失败可重试；文案带「已出 N/M」。
+     */
+    private suspend fun prepareAllQueued(opts: PreviewShareExporter.ExportOptions): PrepareOutcome {
+        val uris = mutableListOf<Uri>()
+        val skipped = mutableListOf<String>()
+        val failed = mutableListOf<String>()
+        val failures = mutableListOf<String>()
+        var gpsMissing = 0
+        var gpsUnreadable = 0
+        val queue = ExportQueue(draft.items.map { it.fileName })
+        exportQueue = queue
+        binding.tvPrepare.text = "批量准备 0/${draft.count}"
+
+        for ((index, item) in draft.items.withIndex()) {
+            if (queue.shouldStop()) break
+            queue.start(index)
+            binding.tvPrepare.text = queue.progressText() + " · " + item.fileName
+            try {
+                if (mode == Mode.PREVIEW) {
+                    if (item.format != CameraFileFormat.JPEG) {
+                        skipped.add(item.fileName)
+                        queue.skip(index, "RAW/视频跳过")
+                        continue
+                    }
+                    val local = resolveLocalUri(item)
+                    val result = if (local != null) {
+                        shareExporter.exportPreviewFromUris(listOf(local to item.fileName), opts) { _, _ -> }
+                    } else {
+                        val file = item.cameraFile ?: throw IllegalStateException("没有可用的原图")
+                        if (!transferManager.hasActiveSession()) throw IllegalStateException("尚未下载且相机未连接")
+                        shareExporter.export(listOf(file), opts) { _, _ -> }
+                    }
+                    gpsMissing += result.gpsMissing.size
+                    gpsUnreadable += result.gpsUnreadable.size
+                    val uri = result.uris.firstOrNull()
+                        ?: throw IllegalStateException(result.failed.firstOrNull() ?: "副本生成失败")
+                    uris.add(uri)
+                    queue.finish(index, true)
+                } else {
+                    val local = resolveLocalUri(item)
+                    val uri = when {
+                        local != null && item.cameraFile != null ->
+                            shareExporter.exportOriginalUri(item.cameraFile, local.toString())
+                        local != null -> local
+                        item.cameraFile != null && transferManager.hasActiveSession() ->
+                            shareExporter.exportOriginalUri(item.cameraFile, null)
+                        else -> null
+                    } ?: throw IllegalStateException("尚未下载且相机未连接")
+                    uris.add(uri)
+                    queue.finish(index, true)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.tag("ShareActivity").w(e, "Prepare failed: ${item.fileName}")
+                failed.add(item.fileName)
+                e.message?.takeIf { it.isNotBlank() }?.let { if (it !in failures) failures.add(it) }
+                queue.finish(index, false, e.message)
+            }
+            binding.progressPrepare.progress = queue.doneCount() + queue.failedCount()
+        }
+        if (queue.cancelled) failures.add("已取消")
+        return PrepareOutcome(uris, skipped, failed, failures, gpsMissing, gpsUnreadable)
+    }
+
     private suspend fun resolveLocalUri(item: ShareDraft.ShareItem): Uri? {
         item.localUri?.takeIf { it.isNotBlank() }?.let { return Uri.parse(it) }
         val cameraFile = item.cameraFile ?: return null
@@ -629,6 +702,12 @@ class ShareActivity : AppCompatActivity() {
         }
         if (outcome.gpsUnreadable > 0) {
             lines.add("${outcome.gpsUnreadable} 项位置信息读不出（EXIF 异常，未重复写入）")
+        }
+        exportQueue?.let { q ->
+            if (UiFlags.batchExportEnabled(this)) {
+                lines.add(q.progressText())
+                q.firstFailure()?.let { lines.add(it) }
+            }
         }
         binding.tvNote.text = lines.joinToString("\n")
         binding.tvNote.visibility = View.VISIBLE
