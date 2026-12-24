@@ -24,7 +24,17 @@ object ExportFrame {
         val focal: String?,
         val aperture: String?,
         val shutter: String?,
-        val iso: String?
+        val iso: String?,
+        /**
+         * FR-61：拍摄日期（取自 `TAG_DATETIME_ORIGINAL`，缺则 `TAG_DATETIME`）。
+         * 已按 `yyyy-MM-dd` 裁剪 —— 模板上放完整时分秒在手机屏上看不清，也没人需要。
+         */
+        val date: String? = null,
+        /**
+         * FR-61：胶片编号槽位。**不是 EXIF 里的字段**，而是「同一卷/同一批」的自定义标记
+         * （用户在模板里填，如需）。默认 null，模板不画。
+         */
+        val filmNo: String? = null
     ) {
         val titleLine: String
             get() = listOfNotNull(clean(camera), clean(lens))
@@ -35,6 +45,10 @@ object ExportFrame {
         val specLine: String
             get() = listOfNotNull(clean(focal), clean(aperture), clean(shutter), clean(iso)?.let { "ISO$it" })
                 .joinToString("  ")
+
+        /** FR-61：页脚行（日期 / 胶片编号）。两者都没有时返回空串，模板不画这一行。 */
+        val footLine: String
+            get() = ExifText.footLine(date, filmNo)
     }
 
     fun readExif(file: File): ExifSummary = runCatching {
@@ -45,7 +59,12 @@ object ExportFrame {
             focal = focalText(e.getAttribute(ExifInterface.TAG_FOCAL_LENGTH)),
             aperture = apertureText(e.getAttribute(ExifInterface.TAG_F_NUMBER)),
             shutter = clean(e.getAttribute(ExifInterface.TAG_EXPOSURE_TIME)),
-            iso = clean(e.getAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY))
+            iso = clean(e.getAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY)),
+            // 优先原始拍摄时间：导出/转存后 DateTime 会被改写，只有 Original 保留现场
+            date = ExifText.date(
+                clean(e.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL))
+                    ?: clean(e.getAttribute(ExifInterface.TAG_DATETIME))
+            )
         )
     }.getOrElse {
         ExifSummary(null, null, null, null, null, null)
@@ -78,8 +97,11 @@ object ExportFrame {
 
         val areaTop = outH - spec.bottom
         val lineHeight = spec.textSizePx * 1.30f
+        // FR-61：页脚行（日期/胶片编号）。旧版式只有两行，没有页脚时不改变排版。
         val second = exif.specLine
-        val total = if (second.isBlank()) lineHeight else lineHeight * 2
+        val foot = exif.footLine
+        val lineCount = 1 + (if (second.isBlank()) 0 else 1) + (if (foot.isBlank()) 0 else 1)
+        val total = lineHeight * lineCount
         val firstBaseline = areaTop + (spec.bottom - total) / 2f + spec.textSizePx
         val x = when (style) {
             ExportStyle.PARAM_BAR -> spec.left + outW * 0.04f
@@ -87,8 +109,13 @@ object ExportFrame {
         }
 
         canvas.drawText(exif.titleLine, x, firstBaseline, title)
+        var line = 1
         if (second.isNotBlank()) {
-            canvas.drawText(second, x, firstBaseline + lineHeight, specPaint)
+            canvas.drawText(second, x, firstBaseline + lineHeight * line, specPaint)
+            line++
+        }
+        if (foot.isNotBlank()) {
+            canvas.drawText(foot, x, firstBaseline + lineHeight * line, specPaint)
         }
         return out
     }

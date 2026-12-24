@@ -113,6 +113,9 @@ object TemplateRenderer {
         val lines = buildList {
             add(ctx.exif.titleLine)
             ctx.exif.specLine.takeIf { it.isNotBlank() }?.let { add(it) }
+            // FR-61：页脚行（日期 / 胶片编号）。放在自定义行之前 ——
+            // 自定义行是用户自己写的，离眼睛最近的一行应当是"用户的话"。
+            ctx.exif.footLine.takeIf { it.isNotBlank() }?.let { add(it) }
             ctx.customLine?.takeIf { it.isNotBlank() }?.let { add(it) }
         }
         if (lines.isEmpty()) return
