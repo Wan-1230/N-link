@@ -202,6 +202,43 @@ class AppSettings @Inject constructor(
         get() = prefs.getString("export_lut_name", null)
         set(value) = prefs.edit().putString("export_lut_name", value).apply()
 
+    // ─── v4.1 FR-60/61/63 出片扩展（全部默认空/0 → 旧行为） ───
+
+    /** FR-60：LUT 库当前选中条目的 id（LutStore 索引）；null = 未选 */
+    var exportLutId: String?
+        get() = prefs.getString("export_lut_id", null)
+        set(value) = prefs.edit().putString("export_lut_id", value).apply()
+
+    /** FR-60：LUT 强度 0..100（0 = 旁路；默认 100） */
+    var exportLutStrength: Int
+        get() = prefs.getInt("export_lut_strength", 100)
+        set(value) = prefs.edit().putInt("export_lut_strength", value.coerceIn(0, 100)).apply()
+
+    /** FR-61：相框模板 id（自产模板库 ExportTemplates）；空 = 不用模板 */
+    var exportTemplateId: String
+        get() = prefs.getString("export_template_id", "") ?: ""
+        set(value) = prefs.edit().putString("export_template_id", value).apply()
+
+    /** FR-61：自定义水印文字 */
+    var exportWatermarkText: String
+        get() = prefs.getString("export_watermark_text", "") ?: ""
+        set(value) = prefs.edit().putString("export_watermark_text", value).apply()
+
+    /** FR-61：自定义水印九宫格锚点名 */
+    var exportWatermarkAnchor: String
+        get() = prefs.getString("export_watermark_anchor", "BOTTOM_RIGHT") ?: "BOTTOM_RIGHT"
+        set(value) = prefs.edit().putString("export_watermark_anchor", value).apply()
+
+    /** FR-61：自定义水印不透明度 0..100 */
+    var exportWatermarkOpacity: Int
+        get() = prefs.getInt("export_watermark_opacity", 85)
+        set(value) = prefs.edit().putInt("export_watermark_opacity", value.coerceIn(0, 100)).apply()
+
+    /** FR-63：颗粒强度 0..100（0 = 关） */
+    var exportGrain: Int
+        get() = prefs.getInt("export_grain", 0)
+        set(value) = prefs.edit().putInt("export_grain", value.coerceIn(0, 100)).apply()
+
     /**
      * 向相机发送手机位置（默认关）。
      *

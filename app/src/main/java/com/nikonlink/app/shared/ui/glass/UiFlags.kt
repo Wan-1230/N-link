@@ -97,6 +97,38 @@ object UiFlags {
      */
     const val RAW_PAIR = "v25_raw_pair"
 
+    // ─── v4.1 新增闸门（PRD v4.1 §四，默认关；关 = 回到 v3.5.0 行为） ───
+
+    /** FR-60：LUT 库（文件夹导入/分类/强度/旁路/批量） */
+    const val LUT_LIBRARY = "v41_lut_library"
+
+    /** FR-60：实时监看 LUT（仅显示侧，与伪彩/斑马互斥） */
+    const val LV_LUT = "v41_lv_lut"
+
+    /** FR-61：出片模板体系（≥10 套自产） */
+    const val EXPORT_TEMPLATES = "v41_export_templates"
+
+    /** FR-61：自定义文字/图片水印 */
+    const val EXPORT_CUSTOM_WATERMARK = "v41_export_custom_watermark"
+
+    /** FR-62：无损 JPEG 裁剪 / 直线校正 */
+    const val CROP_EXPORT = "v41_crop_export"
+
+    /** FR-63：颗粒 */
+    const val EXPORT_GRAIN = "v41_export_grain"
+
+    /** FR-65：对焦点按相机回显矩形绘制 */
+    const val AF_ECHO_RECT = "v41_af_echo_rect"
+
+    /** FR-76：批量出片（首张定风格）+ 前后对比 */
+    const val BATCH_EXPORT = "v41_batch_export"
+
+    /** FR-81：渐进式头部探测 */
+    const val PROGRESSIVE_HEADER = "v41_progressive_header"
+
+    /** FR-85：传输 ↔ 监看互斥/让路策略 */
+    const val TRANSFER_LV_POLICY = "v41_transfer_lv_policy"
+
     private val DEFAULTS = mapOf(
         CLASSIC to false,
         REDUCE_TRANSPARENCY to false,
@@ -109,6 +141,16 @@ object UiFlags {
         PROTECT_SELECT to true,
         TONE_TOOLS to true,
         RAW_PAIR to true,
+        LUT_LIBRARY to false,
+        LV_LUT to false,
+        EXPORT_TEMPLATES to false,
+        EXPORT_CUSTOM_WATERMARK to false,
+        CROP_EXPORT to false,
+        EXPORT_GRAIN to false,
+        AF_ECHO_RECT to false,
+        BATCH_EXPORT to false,
+        PROGRESSIVE_HEADER to false,
+        TRANSFER_LV_POLICY to false,
     )
 
     /**
@@ -287,6 +329,17 @@ object UiFlags {
 
     /** RAW+JPEG 合成一条显示的开关（与玻璃无关，见 [RAW_PAIR]） */
     fun rawPairEnabled(c: Context): Boolean = get(c, RAW_PAIR)
+
+    fun lutLibraryEnabled(c: Context): Boolean = get(c, LUT_LIBRARY)
+    fun lvLutEnabled(c: Context): Boolean = get(c, LV_LUT)
+    fun exportTemplatesEnabled(c: Context): Boolean = get(c, EXPORT_TEMPLATES)
+    fun exportCustomWatermarkEnabled(c: Context): Boolean = get(c, EXPORT_CUSTOM_WATERMARK)
+    fun cropExportEnabled(c: Context): Boolean = get(c, CROP_EXPORT)
+    fun exportGrainEnabled(c: Context): Boolean = get(c, EXPORT_GRAIN)
+    fun afEchoRectEnabled(c: Context): Boolean = get(c, AF_ECHO_RECT)
+    fun batchExportEnabled(c: Context): Boolean = get(c, BATCH_EXPORT)
+    fun progressiveHeaderEnabled(c: Context): Boolean = get(c, PROGRESSIVE_HEADER)
+    fun transferLvPolicyEnabled(c: Context): Boolean = get(c, TRANSFER_LV_POLICY)
 
     /** 折射只在"真的采了背景"的面才有意义 */
     fun lensEnabled(c: Context): Boolean = blurEnabled(c) && get(c, LENS)

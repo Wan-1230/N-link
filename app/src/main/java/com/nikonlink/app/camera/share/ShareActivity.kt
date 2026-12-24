@@ -29,10 +29,14 @@ import androidx.activity.result.contract.ActivityResultContracts
 import com.nikonlink.app.camera.gallery.PreviewShareExporter
 import com.nikonlink.app.camera.gallery.export.CubeLut
 import com.nikonlink.app.camera.gallery.export.ExportStyle
+import com.nikonlink.app.camera.gallery.export.ExportTemplates
+import com.nikonlink.app.camera.gallery.export.LutStore
+import com.nikonlink.app.camera.gallery.export.WatermarkSpec
 import com.nikonlink.app.camera.gallery.TransferManager
 import com.nikonlink.app.databinding.ActivityShareBinding
 import com.nikonlink.app.shared.common.AppSettings
 import com.nikonlink.app.shared.ui.NlFeedback
+import com.nikonlink.app.shared.ui.glass.UiFlags
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -125,8 +129,34 @@ class ShareActivity : AppCompatActivity() {
     private var preparedStyle = ExportStyle.NONE
     private var lut: CubeLut? = null
     private var lutName: String? = null
+    private var lutStrength: Float = 1f
+    private var preparedOptions: PreviewShareExporter.ExportOptions? = null
+    private lateinit var lutStore: LutStore
     private var pending: Pending? = null
     private var targets: List<Target> = emptyList()
+
+    /** FR-60：导入文件夹（一级子目录=分类）到 LUT 库。 */
+    private val lutFolderLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri == null) return@registerForActivityResult
+        lifecycleScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching { LutFolderImport.importTree(contentResolver, uri, lutStore) }.getOrNull()
+            }
+            if (res == null) {
+                NlFeedback.show(this@ShareActivity, "读取文件夹失败")
+                return@launch
+            }
+            NlFeedback.show(this@ShareActivity, "已导入 ${res.imported.size} 个 LUT，跳过 ${res.failed} 个")
+            if (res.imported.isNotEmpty()) {
+                val first = res.imported.first()
+                settings.exportLutId = first.id
+                loadSelectedLut()
+                preparedUris = null
+                if (mode == Mode.PREVIEW) startPrepare()
+            }
+            refreshLutUi()
+        }
+    }
 
     /** FR-51：用户自备 .cube，本地解析；只缓存一份到 filesDir/luts/active.cube。 */
     private val lutLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -180,7 +210,10 @@ class ShareActivity : AppCompatActivity() {
         style = runCatching { ExportStyle.valueOf(settings.exportStyle) }
             .getOrDefault(ExportStyle.NONE)
         preparedStyle = style
+        lutStore = LutStore(File(filesDir, "luts"))
+        runCatching { lutStore.migrateLegacy(settings.exportLutName) }
         loadCachedLut()
+        lutStrength = settings.exportLutStrength.coerceIn(0, 100) / 100f
         setupQualityChips()
         renderThumbnails()
         renderTargets()
@@ -238,10 +271,23 @@ class ShareActivity : AppCompatActivity() {
             runCatching { lutLauncher.launch(arrayOf("*/*")) }
                 .onFailure { NlFeedback.show(this, "没有可用的文件选择器") }
         }
+        binding.btnImportLutFolder.setOnClickListener {
+            runCatching { lutFolderLauncher.launch(null) }
+                .onFailure { NlFeedback.show(this, "没有可用的文件夹选择器") }
+        }
+        binding.btnMoreOptions.setOnClickListener {
+            ExportOptionsSheet(this, settings, lutStore) { onOptionsChanged() }.show()
+        }
+        // v4.1 闸门默认关：关着时不露出新入口，现行为与 v3.5.0 一致
+        val libOn = UiFlags.lutLibraryEnabled(this)
+        binding.btnMoreOptions.visibility = if (libOn) View.VISIBLE else View.GONE
+        binding.tvOptionsSummary.visibility = if (libOn) View.VISIBLE else View.GONE
+        binding.btnImportLutFolder.visibility = if (libOn) View.VISIBLE else View.GONE
         binding.btnClearLut.setOnClickListener {
             lut = null
             lutName = null
             settings.exportLutName = null
+            settings.exportLutId = ""
             File(filesDir, "luts/active.cube").delete()
             refreshLutUi()
             preparedUris = null
@@ -252,16 +298,90 @@ class ShareActivity : AppCompatActivity() {
     }
 
     private fun loadCachedLut() {
+        loadSelectedLut()
+        if (lut != null) return
+        // 兼容旧路径（未迁移或关闸回退）
         val f = File(filesDir, "luts/active.cube")
         if (!f.isFile) return
         lut = runCatching { CubeLut.parse(f.readText()) }.getOrNull()
         lutName = settings.exportLutName ?: "已导入 LUT"
     }
 
+    /** FR-60：按 exportLutId 从库里加载；未选则不动（不用「库内任意一条」猜）。 */
+    private fun loadSelectedLut() {
+        val id = settings.exportLutId?.takeIf { it.isNotBlank() } ?: return
+        val entry = runCatching { lutStore.list().firstOrNull { it.id == id } }.getOrNull()
+        if (entry == null) {
+            settings.exportLutId = ""
+            return
+        }
+        val parsed = runCatching { lutStore.loadLut(entry) }.getOrNull()
+        if (parsed != null) {
+            lut = parsed
+            lutName = entry.name
+        }
+    }
+
     private fun refreshLutUi() {
-        binding.tvLutName.text = lut?.let { lutName ?: "已导入 LUT" } ?: "未导入（可选）"
+        val libCount = runCatching { lutStore.count() }.getOrDefault(0)
+        binding.tvLutName.text = when {
+            lut != null -> (lutName ?: "已导入 LUT") + (if (libCount > 0) " · 库 $libCount" else "")
+            libCount > 0 -> "未选 LUT（库内 $libCount 个）"
+            else -> "未导入（可选）"
+        }
         binding.btnClearLut.visibility = if (lut != null) View.VISIBLE else View.GONE
         binding.btnImportLut.text = if (lut != null) "更换 LUT" else "导入 LUT"
+        refreshOptionsSummary()
+    }
+
+    private fun refreshOptionsSummary() {
+        if (!UiFlags.lutLibraryEnabled(this)) return
+        val tpl = settings.exportTemplateId.takeIf { it.isNotBlank() }
+            ?.let { ExportTemplates.byId(it)?.displayName }
+        val wm = settings.exportWatermarkText.takeIf { it.isNotBlank() }
+        val grain = settings.exportGrain
+        val parts = buildList {
+            add(tpl ?: "默认版式")
+            if (wm != null) add("水印")
+            if (grain > 0) add("颗粒$grain")
+            if (lut != null && lutStrength < 0.999f) add("LUT ${(lutStrength * 100).toInt()}%")
+        }
+        binding.tvOptionsSummary.text = parts.joinToString(" · ")
+    }
+
+    /** 面板改完 → 重新准备副本（与样式切换同一路径）。 */
+    private fun onOptionsChanged() {
+        lutStrength = settings.exportLutStrength.coerceIn(0, 100) / 100f
+        loadSelectedLut()
+        refreshOptionsSummary()
+        preparedUris = null
+        preparedMode = null
+        if (mode == Mode.PREVIEW) startPrepare() else refreshLutUi()
+    }
+
+    /** 每次准备前从设置构造导出选项（模板 / 水印 / 颗粒 / LUT 强度）。 */
+    private fun currentExportOptions(): PreviewShareExporter.ExportOptions {
+        val tpl = if (UiFlags.exportTemplatesEnabled(this)) {
+            settings.exportTemplateId.takeIf { it.isNotBlank() }?.let { ExportTemplates.byId(it) }
+        } else null
+        val wm = if (UiFlags.exportCustomWatermarkEnabled(this)) {
+            WatermarkSpec(
+                text = settings.exportWatermarkText.takeIf { it.isNotBlank() },
+                anchor = runCatching { WatermarkSpec.Anchor.valueOf(settings.exportWatermarkAnchor) }
+                    .getOrDefault(WatermarkSpec.Anchor.BOTTOM_RIGHT),
+                opacity = settings.exportWatermarkOpacity.coerceIn(0, 100) / 100f
+            ).takeIf { it.hasContent }
+        } else null
+        val grain = if (UiFlags.exportGrainEnabled(this)) settings.exportGrain.coerceIn(0, 100) else 0
+        val strength = if (UiFlags.lutLibraryEnabled(this)) lutStrength else 1f
+        return PreviewShareExporter.ExportOptions(
+            style = style,
+            lut = lut,
+            lutStrength = strength,
+            template = tpl,
+            watermark = wm,
+            grain = grain
+        )
     }
 
     private fun switchMode(next: Mode) {
@@ -385,14 +505,16 @@ class ShareActivity : AppCompatActivity() {
         binding.tvPrepare.text = "正在准备照片…"
         binding.tvNote.visibility = View.GONE
 
+        val optionsSnapshot = currentExportOptions()
         prepareJob = lifecycleScope.launch {
-            val outcome = prepareAll()
+            val outcome = prepareAll(optionsSnapshot)
             if (!isActive) return@launch
             preparing = false
             binding.prepareBox.visibility = View.GONE
             preparedUris = outcome.uris.takeIf { it.isNotEmpty() }
             preparedMode = mode
             preparedStyle = style
+            preparedOptions = optionsSnapshot
             renderShareNote(outcome)
             if (preparedUris != null) {
                 renderThumbnails(preparedUris)
@@ -408,7 +530,7 @@ class ShareActivity : AppCompatActivity() {
         }
     }
 
-    private suspend fun prepareAll(): PrepareOutcome {
+    private suspend fun prepareAll(opts: PreviewShareExporter.ExportOptions): PrepareOutcome {
         val uris = mutableListOf<Uri>()
         val skipped = mutableListOf<String>()
         val failed = mutableListOf<String>()
@@ -433,7 +555,7 @@ class ShareActivity : AppCompatActivity() {
                     val result = if (local != null) {
                         shareExporter.exportPreviewFromUris(
                             listOf(local to item.fileName),
-                            PreviewShareExporter.ExportOptions(style = style, lut = lut)
+                            opts
                         ) { _, _ -> }
                     } else {
                         val file = item.cameraFile
@@ -443,7 +565,7 @@ class ShareActivity : AppCompatActivity() {
                         }
                         shareExporter.export(
                             listOf(file),
-                            PreviewShareExporter.ExportOptions(style = style, lut = lut)
+                            opts
                         ) { _, _ -> }
                     }
                     recordGps(result)
@@ -516,7 +638,8 @@ class ShareActivity : AppCompatActivity() {
 
     private fun requestShare(target: Target?) {
         val ready = preparedUris
-        if (ready != null && preparedMode == mode && preparedStyle == style) {
+        val optionsNow = currentExportOptions()
+        if (ready != null && preparedMode == mode && preparedStyle == style && preparedOptions == optionsNow) {
             if (target != null) launchShare(target) else launchShare(null)
             return
         }

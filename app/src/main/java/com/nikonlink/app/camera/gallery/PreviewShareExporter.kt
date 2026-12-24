@@ -9,6 +9,11 @@ import androidx.exifinterface.media.ExifInterface
 import com.nikonlink.app.camera.gallery.export.CubeLut
 import com.nikonlink.app.camera.gallery.export.ExportFrame
 import com.nikonlink.app.camera.gallery.export.ExportStyle
+import com.nikonlink.app.camera.gallery.export.ExportTemplates
+import com.nikonlink.app.camera.gallery.export.FrameTemplate
+import com.nikonlink.app.camera.gallery.export.GrainRenderer
+import com.nikonlink.app.camera.gallery.export.TemplateRenderer
+import com.nikonlink.app.camera.gallery.export.WatermarkSpec
 import com.nikonlink.app.shared.common.AppSettings
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -66,14 +71,27 @@ class PreviewShareExporter @Inject constructor(
     }
 
     /**
-     * 出片选项（PRD FR-50/51）：样式与 LUT 都可为空。
-     * [isPlain] 为真时走原有路径，输出与 v3.4.5 逐字节一致（回退判据）。
+     * 出片选项（PRD v4.0 FR-50/51 / v4.1 FR-60~63/76）：全部新增项默认空/0，
+     * 只填 [style]/[lut] 时与 v3.5.0 行为一致；全空时 [isPlain] 为真 → 走原有路径逐字节一致。
+     * 流水线顺序：LUT（含强度）→ 颗粒 → 模板（模板自带文字 + 自定义水印）→ 旧版式（仅未选模板时）。
      */
     data class ExportOptions(
         val style: ExportStyle = ExportStyle.NONE,
-        val lut: CubeLut? = null
+        val lut: CubeLut? = null,
+        /** FR-60：LUT 强度 0..1（0 = 旁路；默认 1 = 全量） */
+        val lutStrength: Float = 1f,
+        /** FR-61：自产相框模板（非空时优先于 [style]，且忽略 NONE） */
+        val template: FrameTemplate? = null,
+        /** FR-61：自定义水印（文字/图片/九宫格/透明度） */
+        val watermark: WatermarkSpec? = null,
+        /** FR-61：模板文字区追加的自定义行（如日期/签名） */
+        val customLine: String? = null,
+        /** FR-63：颗粒强度 0..100（0 = 关） */
+        val grain: Int = 0
     ) {
-        val isPlain: Boolean get() = style == ExportStyle.NONE && lut == null
+        val isPlain: Boolean get() =
+            style == ExportStyle.NONE && lut == null &&
+                template == null && watermark == null && customLine.isNullOrBlank() && grain <= 0
     }
 
     /** 源图位置信息三态（PRD FR-08b）：已有 / 缺失 / 读不出。 */
@@ -291,28 +309,70 @@ class PreviewShareExporter @Inject constructor(
     }
 
     /**
-     * 应用出片选项：先 LUT、后版式。每一步都 runCatching ——
-     * 用户导入的 .cube 可能损坏、EXIF 可能读不出，这些都不该让「分享」整单失败。
+     * 应用出片选项：LUT（含强度）→ 颗粒 → 模板/自定义水印 → 旧版式。
+     * 每一步都 runCatching —— 用户导入的 .cube 可能损坏、EXIF 可能读不出、
+     * 水印图可能被删，这些都不该让「分享」整单失败（回退到上一步）。
      */
     private fun applyStyle(src: Bitmap, options: ExportOptions, sourceFile: File): Bitmap {
         if (options.isPlain) return src
         var current = src
 
         options.lut?.let { lut ->
-            val filtered = runCatching { lut.apply(current) }.getOrNull()
+            val filtered = runCatching { lut.apply(current, options.lutStrength) }.getOrNull()
             if (filtered != null && filtered !== current) {
                 current.recycle()
                 current = filtered
             }
         }
 
-        if (options.style != ExportStyle.NONE) {
+        if (options.grain > 0) {
+            val grained = runCatching { GrainRenderer.apply(current, options.grain) }.getOrNull()
+            if (grained != null && grained !== current) {
+                current.recycle()
+                current = grained
+            }
+        }
+
+        val tpl = options.template
+        if (tpl != null) {
             val framed = runCatching {
-                ExportFrame.apply(current, options.style, ExportFrame.readExif(sourceFile))
+                TemplateRenderer.apply(
+                    current, tpl,
+                    TemplateRenderer.Context(
+                        exif = ExportFrame.readExif(sourceFile),
+                        customLine = options.customLine,
+                        extraWatermark = options.watermark
+                    )
+                )
             }.getOrNull()
             if (framed != null && framed !== current) {
                 current.recycle()
                 current = framed
+            }
+        } else {
+            if (options.style != ExportStyle.NONE) {
+                val framed = runCatching {
+                    ExportFrame.apply(current, options.style, ExportFrame.readExif(sourceFile))
+                }.getOrNull()
+                if (framed != null && framed !== current) {
+                    current.recycle()
+                    current = framed
+                }
+            }
+            // 无模板但有自定义水印：叠到已有位图上（新图，不回收源）
+            options.watermark?.takeIf { it.hasContent }?.let { wm ->
+                val marked = runCatching {
+                    val out = current.copy(Bitmap.Config.ARGB_8888, true)
+                    val c = android.graphics.Canvas(out)
+                    com.nikonlink.app.camera.gallery.export.WatermarkRenderer.applyToCanvas(
+                        c, wm, 0, 0, out.width, out.height
+                    )
+                    out
+                }.getOrNull()
+                if (marked != null) {
+                    current.recycle()
+                    current = marked
+                }
             }
         }
         return current

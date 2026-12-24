@@ -202,6 +202,38 @@
                 android:textColor="@color/text_tertiary"
                 android:textSize="@dimen/font_foot" />
 
+            <!-- v4.1 FR-60/61/63：模板 / 水印 / 颗粒 / LUT 库 面板入口 -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_12"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/btnMoreOptions"
+                    android:layout_width="wrap_content"
+                    android:layout_height="40dp"
+                    android:background="@drawable/bg_chip"
+                    android:gravity="center"
+                    android:paddingHorizontal="@dimen/space_16"
+                    android:text="模板 / 水印 / 颗粒"
+                    android:textColor="@color/text_primary"
+                    android:textSize="@dimen/font_caption" />
+
+                <TextView
+                    android:id="@+id/tvOptionsSummary"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="@dimen/space_12"
+                    android:layout_weight="1"
+                    android:ellipsize="middle"
+                    android:maxLines="1"
+                    android:text="默认（无模板 / 无水印）"
+                    android:textColor="@color/text_tertiary"
+                    android:textSize="@dimen/font_foot" />
+            </LinearLayout>
+
             <!-- LUT 可选：用户自备 .cube 文件，本地解析，不上传 -->
             <LinearLayout
                 android:layout_width="match_parent"
@@ -218,6 +250,18 @@
                     android:gravity="center"
                     android:paddingHorizontal="@dimen/space_16"
                     android:text="导入 LUT"
+                    android:textColor="@color/text_primary"
+                    android:textSize="@dimen/font_caption" />
+
+                <TextView
+                    android:id="@+id/btnImportLutFolder"
+                    android:layout_width="wrap_content"
+                    android:layout_height="40dp"
+                    android:layout_marginStart="@dimen/space_8"
+                    android:background="@drawable/bg_chip"
+                    android:gravity="center"
+                    android:paddingHorizontal="@dimen/space_12"
+                    android:text="导入文件夹"
                     android:textColor="@color/text_primary"
                     android:textSize="@dimen/font_caption" />
 
