@@ -93,6 +93,65 @@ class CubeLut private constructor(
     }
 
     /**
+     * 单点查询：给定 0..255 的 rgb，返回打包的 0x00RRGGBB。
+     *
+     * 用途是给**实时监看**烘焙查找表（`LvLutPreview.bake`）：监看每帧都要处理
+     * 271k 像素，逐像素跑三线性太贵，改成「用本函数烘 4096 项表 → 每帧只查表」。
+     * 与 [applyPixels] 同一套三线性与索引顺序，所以烘出来的表与逐像素结果一致
+     * （仅在 4 位量化步内不同，见 `LvLutPreviewTest` 的容差断言）。
+     */
+    fun mapRgb(r: Int, g: Int, b: Int): Int {
+        val n = size - 1
+        val nf = n.toFloat()
+        val d = data
+        val grid = size
+
+        val rf = (r and 0xFF) / 255f * nf
+        val gf = (g and 0xFF) / 255f * nf
+        val bf = (b and 0xFF) / 255f * nf
+
+        val r0 = floor(rf).toInt().coerceIn(0, n)
+        val g0 = floor(gf).toInt().coerceIn(0, n)
+        val b0 = floor(bf).toInt().coerceIn(0, n)
+        val r1 = min(r0 + 1, n)
+        val g1 = min(g0 + 1, n)
+        val b1 = min(b0 + 1, n)
+        val fr = rf - r0
+        val fg = gf - g0
+        val fb = bf - b0
+
+        val w000 = (1 - fr) * (1 - fg) * (1 - fb)
+        val w100 = fr * (1 - fg) * (1 - fb)
+        val w010 = (1 - fr) * fg * (1 - fb)
+        val w110 = fr * fg * (1 - fb)
+        val w001 = (1 - fr) * (1 - fg) * fb
+        val w101 = fr * (1 - fg) * fb
+        val w011 = (1 - fr) * fg * fb
+        val w111 = fr * fg * fb
+
+        val i000 = ((b0 * grid + g0) * grid + r0) * 3
+        val i100 = ((b0 * grid + g0) * grid + r1) * 3
+        val i010 = ((b0 * grid + g1) * grid + r0) * 3
+        val i110 = ((b0 * grid + g1) * grid + r1) * 3
+        val i001 = ((b1 * grid + g0) * grid + r0) * 3
+        val i101 = ((b1 * grid + g0) * grid + r1) * 3
+        val i011 = ((b1 * grid + g1) * grid + r0) * 3
+        val i111 = ((b1 * grid + g1) * grid + r1) * 3
+
+        val ri = d[i000] * w000 + d[i100] * w100 + d[i010] * w010 + d[i110] * w110 +
+            d[i001] * w001 + d[i101] * w101 + d[i011] * w011 + d[i111] * w111
+        val gi = d[i000 + 1] * w000 + d[i100 + 1] * w100 + d[i010 + 1] * w010 + d[i110 + 1] * w110 +
+            d[i001 + 1] * w001 + d[i101 + 1] * w101 + d[i011 + 1] * w011 + d[i111 + 1] * w111
+        val bi = d[i000 + 2] * w000 + d[i100 + 2] * w100 + d[i010 + 2] * w010 + d[i110 + 2] * w110 +
+            d[i001 + 2] * w001 + d[i101 + 2] * w101 + d[i011 + 2] * w011 + d[i111 + 2] * w111
+
+        val rr = (ri.coerceIn(0f, 1f) * 255f + 0.5f).toInt().coerceIn(0, 255)
+        val gg = (gi.coerceIn(0f, 1f) * 255f + 0.5f).toInt().coerceIn(0, 255)
+        val bb = (bi.coerceIn(0f, 1f) * 255f + 0.5f).toInt().coerceIn(0, 255)
+        return (rr shl 16) or (gg shl 8) or bb
+    }
+
+    /**
      * 三线性插值 + 强度。索引顺序按 .cube 规范：R 变化最快（r + g·N + b·N²）。
      * 逐像素批量取放，避免 getPixel/setPixel 的 JNI 往返。
      */

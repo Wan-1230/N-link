@@ -10,6 +10,7 @@ import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Bundle
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.GridLayout
@@ -66,6 +67,9 @@ class ShareActivity : AppCompatActivity() {
 
     companion object {
         private const val EXTRA_TOKEN = "share_token"
+
+        /** FR-76：按住对比期间打在 ImageView 上的标记，用于丢弃迟到的异步加载结果。 */
+        private const val HOLD_COMPARE_TAG = "hold_compare"
 
         /** 常见聊天/社交优先排前面；不在列表里的按名称排。 */
         private val PREFERRED_TARGETS = listOf(
@@ -845,8 +849,11 @@ class ShareActivity : AppCompatActivity() {
                 contentDescription = items[index].fileName
             }
             row.addView(image)
-            val source = prepared?.getOrNull(index) ?: items[index].localUri?.let(Uri::parse)
-            if (source != null) loadThumbnail(source, image)
+            val styled = prepared?.getOrNull(index) ?: items[index].localUri?.let(Uri::parse)
+            if (styled != null) loadThumbnail(styled, image)
+            // FR-76：按住显示原图（A/B 对比）。只在「出片样式真的会改变画面」时才接，
+            // 否则按住看到的和松手看到的一模一样，用户会以为对比坏了。
+            attachHoldCompare(image, index, prepared)
         }
         if (items.size > shown) {
             val more = TextView(this).apply {
@@ -858,6 +865,58 @@ class ShareActivity : AppCompatActivity() {
             }
             row.addView(more)
         }
+    }
+
+    /**
+     * FR-76：按住缩略图显示原图，松手回到出片效果。
+     *
+     * 为什么放在缩略图上而不是另开对比页：出片页的核心决策是「这套样式要不要用于整批」，
+     * 决策点在样式选择器旁边；跳页对比会打断选择流程，用户就不对比了。
+     *
+     * 三个约束：
+     * 1. **只有样式真的改变了画面才接**（`optionsAppliesToImage()`）——没有样式时
+     *    原图与成品是同一张，"对比"是假的；
+     * 2. **原图走缩略图解码路径**（192px），不加载全尺寸，避免长按一次吃掉 30MB 内存；
+     * 3. **松手一定回滚**：`ACTION_CANCEL` 也回滚，否则滑出控件会永久停在原图。
+     */
+    private fun attachHoldCompare(view: ImageView, index: Int, prepared: List<Uri>?) {
+        if (prepared == null || !optionsAppliesToImage()) return
+        val item = draft.items.getOrNull(index) ?: return
+        view.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    // 原图来源可能是本地文件、也可能是需要查传输记录的相机源，
+                    // 所以放到协程里取；取不到就静静不动（保持成品图，不闪回占位图）。
+                    v.tag = HOLD_COMPARE_TAG
+                    lifecycleScope.launch {
+                        val source = originalThumbSource(item)
+                        if (source != null && v.tag == HOLD_COMPARE_TAG) loadThumbnail(source, view)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.tag = null
+                    prepared.getOrNull(index)?.let { loadThumbnail(it, view) }
+                    v.performClick()
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    /** 当前出片选项是否会改变画面：只有会改变时「按住对比」才有意义。 */
+    private fun optionsAppliesToImage(): Boolean {
+        val opts = currentExportOptions()
+        return !opts.isPlain || style != ExportStyle.NONE
+    }
+
+    /** 原图的缩略图来源：本地照片用其 uri；相机源优先用已下载的本地副本。 */
+    private suspend fun originalThumbSource(item: ShareDraft.ShareItem): Uri? {
+        item.localUri?.takeIf { it.isNotBlank() }?.let { return Uri.parse(it) }
+        val file = item.cameraFile ?: return null
+        val path = transferManager.completedLocalPath(file.handle) ?: return null
+        return if (path.contains("://")) Uri.parse(path) else Uri.fromFile(File(path))
     }
 
     private fun loadThumbnail(uri: Uri, imageView: ImageView) {

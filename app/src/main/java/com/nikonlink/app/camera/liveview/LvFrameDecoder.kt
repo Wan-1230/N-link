@@ -57,6 +57,25 @@ class LvFrameDecoder(
     private val submitted = AtomicInteger(0)
     private val delivered = AtomicInteger(0)
 
+    /**
+     * FR-72 补齐：解码耗时累计（纳秒）。只统计**解码本身**，不含上屏等待，
+     * 这样「解码慢」与「取帧慢」在数据上就能分开——两者的修法完全相反。
+     */
+    private val decodeNanos = java.util.concurrent.atomic.AtomicLong(0)
+    private val decodeCount = AtomicInteger(0)
+
+    /**
+     * FR-72 补齐：解码压力降档。置 true 后 `inSampleSize` 在原有倍率上再 ×2，
+     * 只影响清晰度不影响流畅度上限；由 `DecodePressure.Governor` 决定何时开/关。
+     */
+    @Volatile
+    private var degradeFactor = 1
+
+    /** 外部（监看页）每窗口把结论写回来：true = 再降一档 */
+    fun setDegraded(degraded: Boolean) {
+        degradeFactor = if (degraded) 2 else 1
+    }
+
     fun start() {
         if (consumer?.isActive == true) return
         if (dispatcherClosed) {
@@ -66,7 +85,10 @@ class LvFrameDecoder(
         consumer = scope.launch(dispatcher) {
             for (data in pending) {
                 if (!isActive) break
+                val startedNs = System.nanoTime()
                 val bitmap = runCatching { decode(data) }.getOrNull() ?: continue
+                decodeNanos.addAndGet(System.nanoTime() - startedNs)
+                decodeCount.incrementAndGet()
                 // 上屏必须回主线程：ImageView 只能在 Main 上被触碰
                 withContext(Dispatchers.Main.immediate) {
                     delivered.incrementAndGet()
@@ -74,6 +96,14 @@ class LvFrameDecoder(
                 }
             }
         }
+    }
+
+    /** 取走并清零累计的解码耗时窗口；没有样本时返回 null（不编数字）。 */
+    fun takeDecodeWindow(): Double? {
+        val n = decodeCount.getAndSet(0)
+        if (n <= 0) return null
+        val ns = decodeNanos.getAndSet(0)
+        return ns.toDouble() / n / 1_000_000.0
     }
 
     /** 更新显示目标尺寸（页面布局变化、缩放变化时调用） */
@@ -97,15 +127,24 @@ class LvFrameDecoder(
         dispatcherClosed = true
         srcWidth = 0
         srcHeight = 0
+        decodeNanos.set(0)
+        decodeCount.set(0)
+        degradeFactor = 1
     }
 
     /** 诊断快照：提交 / 已上屏 / 被顶掉的帧数 + 当前降采样倍率 */
     fun stats(): String {
         val s = submitted.get()
         val d = delivered.get()
-        val sample = LvFrameDecodeOptions.sampleSizeFor(srcWidth, srcHeight, targetWidth, targetHeight)
+        val sample = effectiveSample()
         return "submitted=$s delivered=$d skipped=${(s - d).coerceAtLeast(0)} " +
-            "src=${srcWidth}x${srcHeight} target=${targetWidth}x${targetHeight} sample=$sample"
+            "src=${srcWidth}x${srcHeight} target=${targetWidth}x${targetHeight} sample=$sample" +
+            if (degradeFactor > 1) " degraded=1" else ""
+    }
+
+    private fun effectiveSample(): Int {
+        val base = LvFrameDecodeOptions.sampleSizeFor(srcWidth, srcHeight, targetWidth, targetHeight)
+        return (base * degradeFactor).coerceAtMost(LvFrameDecodeOptions.MAX_SAMPLE_SIZE * 2)
     }
 
     /** FR-72：结构化计数（供 `lv_ap_rate` 的 decode 段与分诊判断"解码慢"）。 */
@@ -118,7 +157,7 @@ class LvFrameDecoder(
     fun counters(): Counters = Counters(
         submitted = submitted.get(),
         delivered = delivered.get(),
-        sample = LvFrameDecodeOptions.sampleSizeFor(srcWidth, srcHeight, targetWidth, targetHeight)
+        sample = effectiveSample()
     )
 
     private fun decode(data: ByteArray): Bitmap? {
@@ -136,9 +175,7 @@ class LvFrameDecoder(
         }
 
         val options = BitmapFactory.Options().apply {
-            inSampleSize = LvFrameDecodeOptions.sampleSizeFor(
-                srcWidth, srcHeight, targetWidth, targetHeight
-            )
+            inSampleSize = effectiveSample()
         }
         val bitmap = BitmapFactory.decodeByteArray(data, start, length, options)
         if (bitmap == null) {

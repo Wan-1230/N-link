@@ -132,6 +132,30 @@ class SettingsFragment : Fragment(), GlassInsetAware {
     /** 检查更新防抖时间戳：1.5s 内重复点击忽略（PRD S3 / AC-5） */
     private var lastUpdateClickAt = 0L
 
+    /** FR-79：证据包导出（Markdown）。与日志导出分开，因为它是「装订好的证据」而不是原始日志 */
+    private val evidencePackLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("text/markdown")
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        val text = buildEvidencePack()
+        runCatching {
+            requireContext().contentResolver.openOutputStream(uri)?.use { out ->
+                out.write(text.toByteArray())
+            }
+            NlGlass.dialog(requireContext())
+                .setTitle("证据包已保存")
+                .setMessage(
+                    "五段证据（AF 标定 / AF 矩阵 / 档位域 / 操作码 / AP 与图传）已写入；" +
+                        "未采集的段落明确标了「未采集」，不是「通过」。"
+                )
+                .setPositiveButton("确定", null)
+                .show()
+        }.onFailure { e ->
+            Timber.w(e, "Export evidence pack failed")
+            NlFeedback.show(requireContext(), "保存失败：${e.message}")
+        }
+    }
+
     /** 请求进行中：避免防抖窗口过后又叠加请求 */
     private var checkingUpdate = false
 
@@ -180,6 +204,33 @@ class SettingsFragment : Fragment(), GlassInsetAware {
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
         _binding = FragmentSettingsBinding.inflate(inflater, container, false)
         return binding.root
+    }
+
+    /**
+     * FR-79：把诊断结论复制到剪贴板。
+     *
+     * 只复制**结论段**（诊断摘要 + AF 标定），不复制原始日志：
+     * - 原始日志有 1.5MB，粘到聊天窗口里没人看得完，也容易带出文件名；
+     * - 结论段已经过 `DiagnosticSummary` 的白名单过滤（不含 detail / SSID / IP / 文件名）。
+     *
+     * 失败时明确说「没有可复制的现场」，不复制一段"未命中已知失败模式"冒充诊断。
+     */
+    private fun copyDiagnosticSummary() {
+        val text = runCatching {
+            val packed = eventLogger.packLogsForExport() ?: return@runCatching null
+            val af = runCatching { liveViewManager.afCalibrationReport() }.getOrNull()
+                ?.takeIf { it.contains("| 属性码 |") }
+            com.nikonlink.app.shared.metrics.DiagnosticSummary
+                .summarize(packed.readText(), af)
+                .trim()
+        }.getOrNull()
+        if (text.isNullOrBlank()) {
+            NlFeedback.show(requireContext(), "还没有可复制的诊断结论：先连一次相机、跑一次监看或传图")
+            return
+        }
+        val manager = requireContext().getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        manager.setPrimaryClip(ClipData.newPlainText("N-Link 诊断摘要", text))
+        NlFeedback.show(requireContext(), "诊断结论已复制（${text.lines().size} 行，不含原始日志）")
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
@@ -436,6 +487,22 @@ class SettingsFragment : Fragment(), GlassInsetAware {
         binding.rowExportLog.setOnClickListener {
             eventLogger.event("setting", "key" to "export_log")
             logExportLauncher.launch("n-link_logs_${System.currentTimeMillis()}.txt")
+        }
+
+        // FR-79：一键把「可读诊断结论」复制到剪贴板。
+        // 与「导出日志」是两个不同用途：导出是给开发者看完整证据（几 MB），
+        // 复制是把结论段发给别人/贴到群里问问题（几十行）。混成一个入口会让两边都难用。
+        binding.rowCopyDiag.pressEffect()
+        binding.rowCopyDiag.setOnClickListener {
+            eventLogger.event("setting", "key" to "copy_diag")
+            copyDiagnosticSummary()
+        }
+
+        // FR-79：证据包（真机窗口一次点完，五段装订成一份 Markdown）
+        binding.rowEvidence.pressEffect()
+        binding.rowEvidence.setOnClickListener {
+            eventLogger.event("setting", "key" to "export_evidence")
+            evidencePackLauncher.launch("n-link_evidence_${System.currentTimeMillis()}.md")
         }
 
         // 检查更新：查 GitHub Releases latest，任何失败只降级提示、不误报新版本
@@ -767,6 +834,38 @@ class SettingsFragment : Fragment(), GlassInsetAware {
             .setNeutralButton(R.string.feedback_copy_group_number) { _, _ -> copyQqGroupNumber(groupNumber) }
             .setNegativeButton("取消", null)
             .show()
+    }
+
+    /**
+     * FR-79：装订证据包。
+     *
+     * 所有字段都是**已有快照的只读汇总**：不从日志反推、不发新命令、不改状态。
+     * 这样在真机窗口里点一下就能把五段数据一次性捞出来，不用再靠人抄。
+     */
+    private fun buildEvidencePack(): String {
+        val af = runCatching { liveViewManager.afCalibrationVerdicts() }.getOrDefault(emptyList())
+        val profile = runCatching { liveViewManager.lvProfileSnapshot() }
+            .getOrDefault(com.nikonlink.app.camera.liveview.LvProfileTier.Profile())
+        val ap = runCatching { liveViewManager.lastApVerdict }.getOrNull()
+        val decodeMs = runCatching { liveViewManager.lastDecodeMs }.getOrDefault(Double.NaN)
+        val tier = runCatching { liveViewManager.lvTier.value }.getOrDefault(-1)
+        val transferNotes = buildList {
+            if (tier >= 0) add("当前监看档位 `0xD1AC` = $tier（回读成功）")
+            add("超轮/帧长/图传三段原始数据见「导出日志」的原文，本包只装订结论")
+        }
+        return com.nikonlink.app.shared.metrics.EvidencePack.render(
+            com.nikonlink.app.shared.metrics.EvidencePack.Input(
+                device = android.os.Build.MODEL ?: "",
+                firmware = android.os.Build.VERSION.RELEASE ?: "",
+                capturedAt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
+                    .format(java.util.Date()),
+                afCalibration = af,
+                lvProfile = profile,
+                apVerdict = ap,
+                decodeMs = decodeMs,
+                transferNotes = transferNotes
+            )
+        )
     }
 
     /** 复制群号到剪贴板；Android 13+ 系统自带复制气泡，只在低版本或失败时提示 */

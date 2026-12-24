@@ -30,8 +30,18 @@ class LiveViewViewModel @Inject constructor(
     /** FR-72：回填解码上屏率（监看页每 50 帧调一次） */
     fun reportDecodeRatio(ratio: Double) = liveViewManager.reportDecodeRatio(ratio)
 
+    /** FR-72 补齐：回填单帧解码耗时（毫秒），供分诊区分"解码慢/取帧慢" */
+    fun reportDecodeMs(ms: Double) = liveViewManager.reportDecodeMs(ms)
+
+    /** FR-72 补齐：解码压力降档状态变化（只在翻转时调，避免刷日志） */
+    fun reportDecodePressure(degraded: Boolean, avgDecodeMs: Double, reason: String) =
+        liveViewManager.reportDecodePressure(degraded, avgDecodeMs, reason)
+
     /** FR-74：监看 JPEG 分辨率（帧头解析结果），(0,0) = 未知 */
     val frameSize: StateFlow<Pair<Int, Int>> = liveViewManager.frameResolution
+
+    /** FR-74：监看档位（`0xD1AC` 当前值），-1 = 未回读到（UI 不显示） */
+    val lvTier: StateFlow<Int> = liveViewManager.lvTier
 
     /**
      * 本 VM 在监看会话里的宿主标识（A5/S1）。

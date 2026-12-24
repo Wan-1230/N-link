@@ -868,6 +868,70 @@
                     android:layout_marginStart="18dp"
                     android:background="@color/divider" />
 
+                <!-- FR-79：只要结论段，不要原始日志 —— 结论能直接贴进聊天窗口 -->
+                <LinearLayout
+                    android:id="@+id/rowCopyDiag"
+                    android:layout_width="match_parent"
+                    android:layout_height="52dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="18dp">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="复制诊断结论"
+                        android:textColor="@color/text_primary"
+                        android:textSize="@dimen/font_body" />
+
+                    <ImageView
+                        android:layout_width="16dp"
+                        android:layout_height="16dp"
+                        android:layout_marginStart="@dimen/space_4"
+                        android:contentDescription="复制"
+                        android:src="@drawable/ic_chevron_right"
+                        app:tint="@color/text_tertiary" />
+                </LinearLayout>
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="@dimen/divider_height"
+                    android:layout_marginStart="18dp"
+                    android:background="@color/divider" />
+
+                <!-- FR-79：真机窗口一次点完，五段证据装订成一份 Markdown -->
+                <LinearLayout
+                    android:id="@+id/rowEvidence"
+                    android:layout_width="match_parent"
+                    android:layout_height="52dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="18dp">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="生成证据包（Markdown）"
+                        android:textColor="@color/text_primary"
+                        android:textSize="@dimen/font_body" />
+
+                    <ImageView
+                        android:layout_width="16dp"
+                        android:layout_height="16dp"
+                        android:layout_marginStart="@dimen/space_4"
+                        android:contentDescription="导出"
+                        android:src="@drawable/ic_chevron_right"
+                        app:tint="@color/text_tertiary" />
+                </LinearLayout>
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="@dimen/divider_height"
+                    android:layout_marginStart="18dp"
+                    android:background="@color/divider" />
+
                 <LinearLayout
                     android:id="@+id/rowCheckUpdate"
                     android:layout_width="match_parent"

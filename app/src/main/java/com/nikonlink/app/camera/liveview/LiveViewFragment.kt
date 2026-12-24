@@ -22,6 +22,7 @@ import com.nikonlink.app.shared.ui.glass.UiFlags
 import com.nikonlink.app.shared.ui.widget.ToolItemView
 import com.nikonlink.app.MainActivity
 import com.nikonlink.app.R
+import com.nikonlink.app.camera.gallery.export.LutStore
 import com.nikonlink.app.camera.liveview.panels.LiveViewPanelsController
 import com.nikonlink.app.databinding.FragmentLiveviewBinding
 import com.nikonlink.app.capture.RemoteShootingViewModel
@@ -32,10 +33,14 @@ import com.nikonlink.app.shared.common.AppSettings
 import com.nikonlink.app.shared.ui.ShutterFeedback
 import com.nikonlink.app.shared.ui.pressEffect
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import javax.inject.Inject
 import kotlin.math.max
+import timber.log.Timber
 import com.nikonlink.app.shared.ui.Motion
 
 /**
@@ -115,6 +120,23 @@ class LiveViewFragment : Fragment() {
 
     /** FR-72：解码计数窗口（每 50 帧回填一次上屏率） */
     private var decodeTick = 0
+
+    /** FR-72 补齐：解码压力状态机（带迟滞，避免精度在阈值附近来回跳） */
+    private val decodeGovernor = DecodePressure.Governor()
+
+    /** FR-60 显示侧：实时 LUT 的复用缓冲（只在有表时才创建/使用） */
+    private val lvLutStage = LvLutStage()
+
+    /** FR-60 显示侧：烘焙好的查找表；null = 不叠 LUT（闸门关 / 未选 LUT） */
+    private var lvLutTable: IntArray? = null
+
+    /** FR-74：性能行的聚合值（四路 flow combine 需要一个 4 元组载体） */
+    private data class PerformanceText(
+        val fps: Int,
+        val latency: Long,
+        val size: Pair<Int, Int>,
+        val tier: Int
+    )
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
         _binding = FragmentLiveviewBinding.inflate(inflater, container, false)
@@ -1023,25 +1045,53 @@ class LiveViewFragment : Fragment() {
         // B1：解码器回调已在主线程，直接上屏 + 喂工具视图（同一张 Bitmap，不二次解码）
         frameDecoder = LvFrameDecoder(viewLifecycleOwner.lifecycleScope) { bitmap ->
             val b = _binding ?: return@LvFrameDecoder
-            b.ivLiveView.setImageBitmap(bitmap)
-            // 模块 1：分辨率变化时重算 fitCenter 基准并保持缩放状态
-            zoomController?.onFrameChanged()
-            b.viewGridOverlay.invalidate()
+            // FR-60 显示侧：实时 LUT。**顺序是刻意的**——
+            // 影调/分析工具先吃原始帧，再让 LUT 改上屏的那一份。
+            // 反过来（先 LUT 再测量）会让波形/斑马按调色后的像素报数，
+            // 用户照着一个偏了的波形调曝光，比没有这个工具更糟。
             if (settings.histogramEnabled) b.viewHistogram.setFrame(bitmap)
             if (toneOn) b.viewGridOverlay.setToneFrame(bitmap)
             if (waveformOn) b.viewWaveform.setFrame(bitmap)
             // C1：斑马纹与峰值共用这一次降采样。关着时零开销（与直方图同一约定）；
             // 用 analysisOn 而不是分别判断，避免两个都开时把同一张位图采两遍。
             if (analysisOn) b.viewGridOverlay.setAnalysisFrame(bitmap)
+            val shown = if (lvLutTable != null) lvLutStage.process(bitmap, lvLutTable) else bitmap
+            b.ivLiveView.setImageBitmap(shown)
+            // 模块 1：分辨率变化时重算 fitCenter 基准并保持缩放状态
+            zoomController?.onFrameChanged()
+            b.viewGridOverlay.invalidate()
             // FR-72：每 50 帧把解码上屏率回填给 Manager（分诊用来区分"取帧慢/解码慢"）
             decodeTick++
             if (decodeTick >= 50) {
                 decodeTick = 0
-                frameDecoder?.counters()?.let { viewModel.reportDecodeRatio(it.deliveredRatio) }
+                val counters = frameDecoder?.counters()
+                val avgMs = frameDecoder?.takeDecodeWindow()
+                if (counters != null) viewModel.reportDecodeRatio(counters.deliveredRatio)
+                // FR-72 补齐：单帧解码耗时比上屏率更能定位"到底是谁慢"，
+                // 两个数一起喂给压力判定，才敢决定要不要降解码精度。
+                if (avgMs != null && counters != null) {
+                    val window = DecodePressure.Window(
+                        deliveredRatio = counters.deliveredRatio,
+                        avgDecodeMs = avgMs
+                    )
+                    val wasDegraded = decodeGovernor.degraded
+                    val nowDegraded = decodeGovernor.onWindow(window)
+                    if (nowDegraded != wasDegraded) {
+                        frameDecoder?.setDegraded(nowDegraded)
+                        viewModel.reportDecodePressure(
+                            degraded = nowDegraded,
+                            avgDecodeMs = avgMs,
+                            reason = decodeGovernor.lastReason
+                        )
+                    }
+                    viewModel.reportDecodeMs(avgMs)
+                }
             }
         }
         frameDecoder?.start()
         binding.ivLiveView.post { updateDecodeTargetSize() }
+        // FR-60 显示侧：进入监看时按当前选择准备查找表（闸门关 / 未选 LUT 时立即返回）
+        reloadLvLut()
 
         // 缩放变化时同步解码目标尺寸：放大到 5x 就该解更多像素，否则放大处是糊的
         viewLifecycleOwner.lifecycleScope.launch {
@@ -1049,12 +1099,18 @@ class LiveViewFragment : Fragment() {
         }
 
         viewLifecycleOwner.lifecycleScope.launch {
-            combine(viewModel.fps, viewModel.latency) { fps, latency -> fps to latency }
-                .collect { (fps, latency) ->
-                    // FR-74：分辨率来自帧头（jpegWidth×Height），帧头未到时只显示帧率/延迟
-                    val size = viewModel.frameSize.value
-                    val sizeText = if (size.first > 0) " · ${size.first}×${size.second}" else ""
-                    binding.tvPerformance.text = "$fps FPS · $latency ms$sizeText"
+            combine(viewModel.fps, viewModel.latency, viewModel.frameSize, viewModel.lvTier) {
+                    fps, latency, size, tier -> PerformanceText(fps, latency, size, tier)
+                }
+                .collect { p ->
+                    // FR-74：分辨率来自帧头（jpegWidth×Height），档位来自 0xD1AC 回读。
+                    // 两个都可能没有（STA/USB 不给档位、帧头未到），缺的就不显示 ——
+                    // 显示成 0×0 / 0 档比不显示更容易让人误判。
+                    binding.tvPerformance.text = buildString {
+                        append("${p.fps} FPS · ${p.latency} ms")
+                        if (p.size.first > 0) append(" · ${p.size.first}×${p.size.second}")
+                        if (p.tier >= 0) append(" · 档位 ${p.tier}")
+                    }
                 }
         }
 
@@ -1193,9 +1249,42 @@ class LiveViewFragment : Fragment() {
         frameDecoder?.setTargetSize((w * zoom).toInt(), (h * zoom).toInt())
     }
 
+    /**
+     * FR-60 显示侧：加载当前选中的 LUT 并烘焙成监看查找表。
+     *
+     * 三个前置条件全部满足才烘焙，任一不满足就置 null（= 不叠 LUT，画面与 v3.5.0 一致）：
+     * 1. 闸门 [UiFlags.LV_LUT] 开着；
+     * 2. 用户在出片页选过 LUT（`settings.exportLutId` 非空）；
+     * 3. 文件仍在且能解析（用户可能在外面删了 `luts/` 里的文件）。
+     *
+     * 烘焙是 IO + 4096 次三线性，放在 IO 线程；**每帧只查表**，不重复烘焙。
+     * 失败一律静默降级 —— 取景是主功能，不能因为一个 LUT 文件坏掉就黑屏或报错。
+     */
+    private fun reloadLvLut() {
+        lvLutTable = null
+        if (!UiFlags.lvLutEnabled(requireContext())) return
+        val id = settings.exportLutId?.takeIf { it.isNotBlank() } ?: return
+        val store = LutStore(File(requireContext().filesDir, "luts"))
+        viewLifecycleOwner.lifecycleScope.launch {
+            val table = withContext(Dispatchers.IO) {
+                runCatching {
+                    val entry = store.list().firstOrNull { it.id == id } ?: return@runCatching null
+                    val lut = store.loadLut(entry) ?: return@runCatching null
+                    LvLutPreview.bake { r, g, b -> lut.mapRgb(r, g, b) }
+                }.getOrNull()
+            }
+            if (!isAdded) return@launch
+            lvLutTable = table
+            Timber.tag("LiveView").i("LV LUT %s", if (table == null) "off" else "on ($id)")
+        }
+    }
+
     override fun onDestroyView() {
         frameDecoder?.stop()
         frameDecoder = null
+        // FR-60 显示侧：释放复用缓冲（否则一张监看分辨率的位图会跟着 Fragment 泄漏到下次进入）
+        lvLutStage.release()
+        lvLutTable = null
         _binding?.root?.removeCallbacks(autoHideControls)
         requireActivity().window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         // A5/X1：**这里不再停流**。onDestroyView 在旋屏时同样会触发，而旋屏时

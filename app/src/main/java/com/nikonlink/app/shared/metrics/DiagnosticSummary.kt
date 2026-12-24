@@ -32,7 +32,7 @@ object DiagnosticSummary {
     private val KNOWN_PHASES = setOf(
         "conn_result", "hostreg", "net_req", "wlan_drop",
         "metric_transfer", "metric_lv", "ptp_tx", "data_fail",
-        "lv_ap_rate", "ap_wifi", "lv_profile_write", "ap_lv_diag",
+        "lv_ap_rate", "ap_wifi", "lv_profile_write", "ap_lv_diag", "lv_decode_pressure",
         "xfer_capability", "xfer_64bit", "xfer_transient_disconnect", "channel_fallback"
     )
 
@@ -75,6 +75,10 @@ object DiagnosticSummary {
         var apFreq = 0
         var apMbps = 0
         var apProfileWritten: Boolean? = null
+        var apDecodeRatio = Double.NaN
+        var apDecodeMs = Double.NaN
+        var decodeDegradeEvents = 0
+        var decodeRecoverEvents = 0
         var xUnsupportedPartial = 0
         var xBeyond32 = 0
         var xTransient = 0
@@ -140,6 +144,15 @@ object DiagnosticSummary {
                 "lv_profile_write" -> {
                     kv["written"]?.let { apProfileWritten = it == "true" }
                 }
+                // FR-72 补齐：解码压力段（只在翻转时写，一条一条看）
+                "lv_decode_pressure" -> {
+                    if (apDecodeRatio.isNaN()) kv["ratio"]?.toDoubleOrNull()?.let { apDecodeRatio = it }
+                    if (apDecodeMs.isNaN()) kv["avg_ms"]?.toDoubleOrNull()?.let { apDecodeMs = it }
+                    when (kv["degraded"]) {
+                        "true" -> decodeDegradeEvents++
+                        "false" -> decodeRecoverEvents++
+                    }
+                }
                 "xfer_capability" -> {
                     if (kv["kind"] == "unsupported_partial") xUnsupportedPartial++
                 }
@@ -204,10 +217,21 @@ object DiagnosticSummary {
                         lockStream = apLockStream,
                         freqMhz = apFreq,
                         linkMbps = apMbps,
-                        profileWritten = apProfileWritten
+                        profileWritten = apProfileWritten,
+                        decodeDeliveredRatio = apDecodeRatio,
+                        decodeMs = apDecodeMs
                     )
                 )
                 appendLine("  AP 监看分诊：${verdict.text}")
+                // FR-72 补齐：解码压力单独一行。上屏率低有两个完全相反的原因，
+                // 这一行给出的是"解码器自己花了多少时间"，是两者唯一的分界线。
+                if (!apDecodeMs.isNaN() || decodeDegradeEvents + decodeRecoverEvents > 0) {
+                    appendLine("  解码段：单帧解码 ${fmtMs(apDecodeMs)}" +
+                        (if (apDecodeRatio.isNaN()) "" else "，上屏率 ${fmtPct(apDecodeRatio)}") +
+                        (if (decodeDegradeEvents > 0) "，降精度×$decodeDegradeEvents" else "") +
+                        (if (decodeRecoverEvents > 0) "，恢复×$decodeRecoverEvents" else "") +
+                        "（降精度只改清晰度上限，不动链路）")
+                }
             }
             // FR-86：图传分诊（有任一事件才输出）
             val xferKnown = xUnsupportedPartial + xBeyond32 + xTransient + xFallback + transferIncomplete > 0
@@ -261,4 +285,10 @@ object DiagnosticSummary {
         if (total <= 0) "—" else String.format(java.util.Locale.US, "%.1f%%", part * 100.0 / total)
 
     private fun fmt(v: Double): String = String.format(java.util.Locale.US, "%.1f", v)
+
+    /** FR-72 补齐：解码耗时带单位；未知时明说，不显示 0。 */
+    private fun fmtMs(v: Double): String = if (v.isNaN()) "未知" else "${fmt(v)}ms"
+
+    private fun fmtPct(v: Double): String =
+        if (v.isNaN()) "未知" else "${(v * 100).toInt()}%"
 }

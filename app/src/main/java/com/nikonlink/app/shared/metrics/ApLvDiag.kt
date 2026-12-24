@@ -24,7 +24,9 @@ object ApLvDiag {
         val freqMhz: Int = 0,
         val linkMbps: Int = 0,
         val profileWritten: Boolean? = null,
-        val decodeDeliveredRatio: Double = Double.NaN
+        val decodeDeliveredRatio: Double = Double.NaN,
+        /** FR-72 补齐：单帧解码耗时（ms）。NaN = 未知；有值时能区分"解码慢"与"取帧慢"。 */
+        val decodeMs: Double = Double.NaN
     )
 
     enum class Cause {
@@ -48,15 +50,37 @@ object ApLvDiag {
     const val OVERRUN_VERY_HIGH = 60.0
     const val GOOD_MS = 80.0
     const val LOW_MBPS = 30
+    /** FR-72 补齐：单帧解码耗时达到这个值即判定"解码慢"（与 `DecodePressure.SLOW_MS` 同口径）。 */
+    const val DECODE_SLOW_MS = 40.0
 
     fun diagnose(s: Sample): Verdict {
         val hasRate = !s.msFrame.isNaN()
-        // 1) 解码段：取帧正常但上屏率低
-        if (!s.decodeDeliveredRatio.isNaN() && s.decodeDeliveredRatio < 0.9) {
+        val decodeSlow = !s.decodeMs.isNaN() && s.decodeMs >= DECODE_SLOW_MS
+        val ratioLow = !s.decodeDeliveredRatio.isNaN() && s.decodeDeliveredRatio < 0.9
+        // 1) 解码段。三种情形要分开，否则「上屏率低」永远只能得到同一个建议：
+        //    a) 解码确实慢（有耗时证据）→ 降解码精度；
+        //    b) 有上屏率但没耗时数据 → 仍按解码处理（旧行为，未知时倾向最可能的一侧）；
+        //    c) 上屏率低但解码很快 → 矛盾数据，不猜，让人去看 lv_decode_pressure 段。
+        if (decodeSlow) {
+            return Verdict(
+                Cause.DECODE,
+                "单帧解码 ${fmt(s.decodeMs)}ms" +
+                    (if (ratioLow) "、上屏率只有 ${(s.decodeDeliveredRatio * 100).toInt()}%" else ""),
+                "先降低解码目标尺寸（decode 段日志可确认）；相机端先不动"
+            )
+        }
+        if (ratioLow && s.decodeMs.isNaN()) {
             return Verdict(
                 Cause.DECODE,
                 "取帧正常但上屏率只有 ${(s.decodeDeliveredRatio * 100).toInt()}%",
                 "先降低解码目标尺寸（decode 段日志可确认）；相机端先不动"
+            )
+        }
+        if (ratioLow && !decodeSlow) {
+            return Verdict(
+                Cause.UNKNOWN,
+                "上屏率 ${(s.decodeDeliveredRatio * 100).toInt()}% 但单帧解码仅 ${fmt(s.decodeMs)}ms，两者矛盾",
+                "附 lv_decode_pressure 段日志；不要据此降档，先确认采样窗口是否对齐"
             )
         }
         if (!hasRate) {

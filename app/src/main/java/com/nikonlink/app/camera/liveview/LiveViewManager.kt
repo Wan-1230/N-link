@@ -253,6 +253,13 @@ class LiveViewManager @Inject constructor(
     /** FR-70：上次回读到的 0xD1AC 档位域（用于分诊后按档降尺寸） */
     @Volatile private var lastLvProfile: LvProfileTier.Profile = LvProfileTier.Profile()
 
+    /**
+     * FR-74：监看档位（`0xD1AC` 当前值）—— 供监看页性能行显示。
+     * `-1` = 未回读到（STA/USB 或该机型不给这个属性），UI 不显示，绝不显示成 0。
+     */
+    private val _lvTier = MutableStateFlow(-1)
+    val lvTier: StateFlow<Int> = _lvTier.asStateFlow()
+
     /** FR-70：本会话是否已自动降过档（只降一次，避免来回震荡） */
     @Volatile private var autoTierDowngraded = false
 
@@ -267,8 +274,38 @@ class LiveViewManager @Inject constructor(
     @Volatile var lastDecodeDeliveredRatio: Double = Double.NaN
         private set
 
+    /** FR-72 补齐：最近一次单帧解码耗时（ms）。NaN = 未知，不参与判定。 */
+    @Volatile var lastDecodeMs: Double = Double.NaN
+        private set
+
+    /** FR-72 补齐：解码压力降档是否生效（true = 解码精度已降一档） */
+    @Volatile var decodeDegraded: Boolean = false
+        private set
+
     fun reportDecodeRatio(ratio: Double) {
         lastDecodeDeliveredRatio = ratio
+    }
+
+    fun reportDecodeMs(ms: Double) {
+        lastDecodeMs = ms
+    }
+
+    /**
+     * FR-72 补齐：解码压力状态翻转。只在真的翻转时调（监看页用 Governor 保证），
+     * 这里负责落事件与更新分诊输入，不做二次判断。
+     */
+    fun reportDecodePressure(degraded: Boolean, avgDecodeMs: Double, reason: String) {
+        if (decodeDegraded == degraded) return
+        decodeDegraded = degraded
+        eventLogger.event(
+            "lv_decode_pressure",
+            "degraded" to degraded,
+            "avg_ms" to String.format(java.util.Locale.US, "%.1f", avgDecodeMs),
+            "ratio" to if (lastDecodeDeliveredRatio.isNaN()) "-"
+            else String.format(java.util.Locale.US, "%.2f", lastDecodeDeliveredRatio),
+            "reason" to reason
+        )
+        Timber.tag(TAG).i("Decode pressure: degraded=%s (%s)", degraded, reason)
     }
 
     /** FR-70：最后一次 AP 监看分诊结论（供 UI/日志） */
@@ -789,7 +826,8 @@ class LiveViewManager @Inject constructor(
                                         overrunPct = Double.NaN,
                                         lockSession = null,
                                         lockStream = null,
-                                        decodeDeliveredRatio = lastDecodeDeliveredRatio
+                                        decodeDeliveredRatio = lastDecodeDeliveredRatio,
+                                        decodeMs = lastDecodeMs
                                     )
                                     maybeDowngradeTier(sample)
                                 }
@@ -1487,6 +1525,12 @@ class LiveViewManager @Inject constructor(
         return AfCalibration.report(v)
     }
 
+    /** FR-66：结构化的标定结论（供证据包装订；未评估时为空表）。 */
+    fun afCalibrationVerdicts(): List<AfCalibration.Verdict> = lastAfCalibration ?: emptyList()
+
+    /** FR-70：结构化的档位域（供证据包装订）。 */
+    fun lvProfileSnapshot(): LvProfileTier.Profile = lastLvProfile
+
     /** 走当前活跃通道只读回读单条设备属性值（只读，不改连接层） */
     private suspend fun readDevicePropValue(code: Int): ByteArray? = lv().getDevicePropValue(code)
 
@@ -1524,6 +1568,8 @@ class LiveViewManager @Inject constructor(
             writable = p.writable,
             values = values
         )
+        // FR-74：档位回读成功才发布；回读失败保持 -1（UI 不显示），不把"没读到"显示成 0 档
+        _lvTier.value = p.current.toInt()
         eventLogger.event(
             "lv_profile",
             "code" to "0xD1AC",
@@ -1561,6 +1607,7 @@ class LiveViewManager @Inject constructor(
         if (ok) {
             autoTierDowngraded = true
             lastLvProfile = lastLvProfile.copy(current = target)
+            _lvTier.value = target
         }
     }
 
