@@ -6,6 +6,8 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.core.content.FileProvider
 import androidx.exifinterface.media.ExifInterface
+import com.nikonlink.app.camera.gallery.export.CropMath
+import com.nikonlink.app.camera.gallery.export.CropRenderer
 import com.nikonlink.app.camera.gallery.export.CubeLut
 import com.nikonlink.app.camera.gallery.export.ExportFrame
 import com.nikonlink.app.camera.gallery.export.ExportStyle
@@ -87,11 +89,16 @@ class PreviewShareExporter @Inject constructor(
         /** FR-61：模板文字区追加的自定义行（如日期/签名） */
         val customLine: String? = null,
         /** FR-63：颗粒强度 0..100（0 = 关） */
-        val grain: Int = 0
+        val grain: Int = 0,
+        /** FR-62：裁剪矩形（归一化，null = 不裁） */
+        val crop: CropMath.Rect? = null,
+        /** FR-62：直线校正角度（度；0 = 不校正） */
+        val straighten: Float = 0f
     ) {
         val isPlain: Boolean get() =
             style == ExportStyle.NONE && lut == null &&
-                template == null && watermark == null && customLine.isNullOrBlank() && grain <= 0
+                template == null && watermark == null && customLine.isNullOrBlank() &&
+                grain <= 0 && crop == null && straighten == 0f
     }
 
     /** 源图位置信息三态（PRD FR-08b）：已有 / 缺失 / 读不出。 */
@@ -316,6 +323,18 @@ class PreviewShareExporter @Inject constructor(
     private fun applyStyle(src: Bitmap, options: ExportOptions, sourceFile: File): Bitmap {
         if (options.isPlain) return src
         var current = src
+
+        // FR-62：先裁剪/校正（几何变换在色彩处理之前，避免对已裁掉的像素做无用着色）
+        val rect = options.crop
+        if (rect != null || options.straighten != 0f) {
+            val cropped = runCatching {
+                CropRenderer.apply(current, rect ?: CropMath.FULL, options.straighten).bitmap
+            }.getOrNull()
+            if (cropped != null && cropped !== current) {
+                current.recycle()
+                current = cropped
+            }
+        }
 
         options.lut?.let { lut ->
             val filtered = runCatching { lut.apply(current, options.lutStrength) }.getOrNull()
