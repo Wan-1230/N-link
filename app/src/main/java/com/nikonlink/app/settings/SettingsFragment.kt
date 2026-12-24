@@ -125,6 +125,10 @@ class SettingsFragment : Fragment(), GlassInsetAware {
     @Inject
     lateinit var baselineMetrics: com.nikonlink.app.shared.metrics.BaselineMetrics
 
+    /** FR-66/79：导出日志时顺带取 AF 标定结论（只读） */
+    @Inject
+    lateinit var liveViewManager: com.nikonlink.app.camera.liveview.LiveViewManager
+
     /** 检查更新防抖时间戳：1.5s 内重复点击忽略（PRD S3 / AC-5） */
     private var lastUpdateClickAt = 0L
 
@@ -140,7 +144,10 @@ class SettingsFragment : Fragment(), GlassInsetAware {
             // BK-26：诊断摘要读一次打包文本（≤1.5MB，用户主动导出，非热路径）。
             // 失败不影响导出本身：摘要只是结论层，原始日志仍是完整证据。
             val diagnostic = runCatching {
-                com.nikonlink.app.shared.metrics.DiagnosticSummary.summarize(packed.readText())
+                // FR-66/79：若本会话做过触摸对焦，顺带附上标定结论（只读、本地计算）
+                val af = runCatching { liveViewManager.afCalibrationReport() }.getOrNull()
+                    ?.takeIf { it.contains("| 属性码 |") }
+                com.nikonlink.app.shared.metrics.DiagnosticSummary.summarize(packed.readText(), af)
             }.getOrElse {
                 "===== 诊断摘要（本地规则，不上传）=====\n摘要生成失败：${it.javaClass.simpleName}\n"
             }

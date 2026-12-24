@@ -35,7 +35,22 @@ object DiagnosticSummary {
         "lv_ap_rate", "ap_wifi", "lv_profile_write", "ap_lv_diag"
     )
 
-    fun summarize(logText: String): String {
+    /**
+     * FR-79：可读报告（在 [summarize] 的基础上追加可选的额外段落）。
+     * 目前支持「AF 标定」段（由监看页提供）；为 null 时不输出该段。
+     */
+    fun summarize(logText: String, afCalibration: String? = null): String {
+        val base = summarizeLog(logText)
+        if (afCalibration.isNullOrBlank()) return base
+        return buildString {
+            append(base)
+            appendLine()
+            appendLine("===== AF 属性标定（本地计算，仅诊断）=====")
+            appendLine(afCalibration.trim())
+        }
+    }
+
+    private fun summarizeLog(logText: String): String {
         var connTotal = 0
         var connOk = 0
         var connFail = 0

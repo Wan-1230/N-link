@@ -112,6 +112,9 @@ class LiveViewManager @Inject constructor(
 
         /** AF 回显日志节流：区域连续跟踪时避免刷爆事件日志 */
         private const val AF_AF_LOG_INTERVAL_MS = 300L
+
+        /** FR-66：AF 标定保留的样本数（12 × 6 个属性码，纯内存） */
+        private const val AF_CALIB_MAX_SAMPLES = 12
     }
 
     /**
@@ -252,6 +255,13 @@ class LiveViewManager @Inject constructor(
 
     /** FR-70：本会话是否已自动降过档（只降一次，避免来回震荡） */
     @Volatile private var autoTierDowngraded = false
+
+    /** FR-66：AF 属性标定样本（最近 12 次触摸对焦；只在 debug 有意义的只读数据） */
+    private val afCalibSamples = ArrayDeque<AfCalibration.Sample>()
+
+    /** FR-66：最近一次标定结论（null = 尚未评估） */
+    @Volatile var lastAfCalibration: List<AfCalibration.Verdict>? = null
+        private set
 
     /** FR-72：最近一次解码上屏率（由监看页每 50 帧回填，供分诊区分"取帧慢/解码慢"） */
     @Volatile var lastDecodeDeliveredRatio: Double = Double.NaN
@@ -1416,6 +1426,37 @@ class LiveViewManager @Inject constructor(
      */
     private suspend fun probeCameraAfProperties(phase: String) {
         val outcomes = AfReadback.probeAll { readDevicePropValue(it) }
+        // FR-66：把本次读数收进标定样本；样本够 6 个即评估一次（纯本地计算）
+        runCatching {
+            val readings = HashMap<Int, ByteArray>(outcomes.size)
+            for (o in outcomes) {
+                if (o.available && o.rawHex != null) {
+                    readings[o.code] = hexToBytes(o.rawHex)
+                }
+            }
+            if (readings.isNotEmpty()) {
+                val tapX = if (lastAfCommandX >= 0) {
+                    val header = liveViewHeader
+                    header?.normalizedCoord(lastAfCommandX, lastAfCommandY)?.first ?: 0.5f
+                } else 0.5f
+                afCalibSamples.addLast(
+                    AfCalibration.Sample(readings, tapX, _cameraAfArea.value?.centerX)
+                )
+                while (afCalibSamples.size > AF_CALIB_MAX_SAMPLES) afCalibSamples.removeFirst()
+                if (afCalibSamples.size >= AfCalibration.MIN_SAMPLES) {
+                    val verdicts = AfCalibration.evaluateAll(afCalibSamples.toList(), AfReadback.CANDIDATES)
+                    lastAfCalibration = verdicts
+                    val picked = AfCalibration.pickVerified(verdicts)
+                    eventLogger.event(
+                        "af_calibration",
+                        "samples" to afCalibSamples.size,
+                        "verified" to (picked?.code ?: -1),
+                        "verified_label" to (picked?.label ?: "none")
+                    )
+                }
+            }
+        }.onFailure { Timber.tag(TAG).d(it, "AF calibration sample failed") }
+        // 旧的逐码日志保留（真机排障仍要看原始字节）
         var readable = 0
         for (o in outcomes) {
             if (o.available) {
@@ -1431,6 +1472,19 @@ class LiveViewManager @Inject constructor(
             "readable" to readable,
             "codes" to outcomes.filter { it.available }.joinToString(",") { "0x%04X".format(it.code) }
         )
+    }
+
+    private fun hexToBytes(hex: String): ByteArray {
+        if (hex.length < 2 || hex.length % 2 != 0) return ByteArray(0)
+        return ByteArray(hex.length / 2) { i ->
+            hex.substring(i * 2, i * 2 + 2).toIntOrNull(16)?.toByte() ?: 0
+        }
+    }
+
+    /** FR-66：导出标定报告（贴进 evidence/af_calibration.md）。 */
+    fun afCalibrationReport(): String {
+        val v = lastAfCalibration ?: return "还没有足够的标定样本（需要至少 ${AfCalibration.MIN_SAMPLES} 次触摸对焦）。"
+        return AfCalibration.report(v)
     }
 
     /** 走当前活跃通道只读回读单条设备属性值（只读，不改连接层） */
