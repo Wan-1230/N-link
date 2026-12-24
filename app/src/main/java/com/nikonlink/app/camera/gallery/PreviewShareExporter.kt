@@ -14,6 +14,7 @@ import com.nikonlink.app.camera.gallery.export.ExportStyle
 import com.nikonlink.app.camera.gallery.export.ExportTemplates
 import com.nikonlink.app.camera.gallery.export.FrameTemplate
 import com.nikonlink.app.camera.gallery.export.GrainRenderer
+import com.nikonlink.app.camera.gallery.export.Np3Curve
 import com.nikonlink.app.camera.gallery.export.TemplateRenderer
 import com.nikonlink.app.camera.gallery.export.WatermarkSpec
 import com.nikonlink.app.shared.common.AppSettings
@@ -93,12 +94,17 @@ class PreviewShareExporter @Inject constructor(
         /** FR-62：裁剪矩形（归一化，null = 不裁） */
         val crop: CropMath.Rect? = null,
         /** FR-62：直线校正角度（度；0 = 不校正） */
-        val straighten: Float = 0f
+        val straighten: Float = 0f,
+        /** FR-64a：NP3 优化校准曲线（256 点；null = 不用） */
+        val np3Curve: IntArray? = null,
+        /** FR-64a：NP3 曲线强度 0..1（与 LUT 共用强度口径） */
+        val np3Strength: Float = 1f
     ) {
         val isPlain: Boolean get() =
             style == ExportStyle.NONE && lut == null &&
                 template == null && watermark == null && customLine.isNullOrBlank() &&
-                grain <= 0 && crop == null && straighten == 0f
+                grain <= 0 && crop == null && straighten == 0f &&
+                np3Curve == null
     }
 
     /** 源图位置信息三态（PRD FR-08b）：已有 / 缺失 / 读不出。 */
@@ -333,6 +339,15 @@ class PreviewShareExporter @Inject constructor(
             if (cropped != null && cropped !== current) {
                 current.recycle()
                 current = cropped
+            }
+        }
+
+        // FR-64a：NP3 曲线（只改影调，不改色彩矩阵）；放在 LUT 之后、颗粒之前
+        options.np3Curve?.takeIf { it.size == 256 }?.let { curve ->
+            val mapped = runCatching { Np3Curve.apply(current, curve, options.np3Strength) }.getOrNull()
+            if (mapped != null && mapped !== current) {
+                current.recycle()
+                current = mapped
             }
         }
 
