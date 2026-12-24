@@ -422,6 +422,12 @@ class ShareActivity : AppCompatActivity() {
             ).takeIf { it.hasContent }
         } else null
         val grain = if (UiFlags.exportGrainEnabled(this)) settings.exportGrain.coerceIn(0, 100) else 0
+        val grainCoarse = if (UiFlags.exportGrainEnabled(this)) {
+            settings.exportGrainCoarseness.coerceIn(1, 4)
+        } else 1
+        val grainHi = if (UiFlags.exportGrainEnabled(this)) {
+            settings.exportGrainHighlightShare.coerceIn(0, 100)
+        } else 35
         val strength = if (UiFlags.lutLibraryEnabled(this)) lutStrength else 1f
         // FR-62：裁剪比例按源图尺寸换算（这里只知道比例名，像素换算在导出侧用真实尺寸做）
         val cropAspect = if (UiFlags.cropExportEnabled(this)) {
@@ -440,6 +446,8 @@ class ShareActivity : AppCompatActivity() {
             template = tpl,
             watermark = wm,
             grain = grain,
+            grainCoarseness = grainCoarse,
+            grainHighlightShare = grainHi,
             cropAspect = cropAspect,
             straighten = straighten,
             np3Curve = np3Curve,

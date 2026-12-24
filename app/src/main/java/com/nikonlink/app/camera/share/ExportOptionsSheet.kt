@@ -221,6 +221,12 @@ internal class ExportOptionsSheet(
         col.addView(seekRow("强度（0 = 关）", settings.exportGrain, 0..100) {
             settings.exportGrain = it
         })
+        col.addView(seekRow("粗度（1 细 · 4 粗）", settings.exportGrainCoarseness, 1..4) {
+            settings.exportGrainCoarseness = it
+        })
+        col.addView(seekRow("亮部权重（0 无 · 100 同暗部）", settings.exportGrainHighlightShare, 0..100) {
+            settings.exportGrainHighlightShare = it
+        })
         return col
     }
 

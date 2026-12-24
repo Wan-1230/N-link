@@ -264,6 +264,16 @@ class AppSettings @Inject constructor(
         get() = prefs.getInt("export_grain", 0)
         set(value) = prefs.edit().putInt("export_grain", value.coerceIn(0, 100)).apply()
 
+    /** FR-63：颗粒粗度 1..4（1 = 逐像素，4 = 4×4 一块） */
+    var exportGrainCoarseness: Int
+        get() = prefs.getInt("export_grain_coarseness", 1)
+        set(value) = prefs.edit().putInt("export_grain_coarseness", value.coerceIn(1, 4)).apply()
+
+    /** FR-63：亮部颗粒权重 0..100（默认 35：暗部重、亮部轻） */
+    var exportGrainHighlightShare: Int
+        get() = prefs.getInt("export_grain_highlight", 35)
+        set(value) = prefs.edit().putInt("export_grain_highlight", value.coerceIn(0, 100)).apply()
+
     /**
      * 向相机发送手机位置（默认关）。
      *

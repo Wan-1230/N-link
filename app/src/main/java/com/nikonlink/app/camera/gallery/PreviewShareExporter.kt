@@ -91,6 +91,10 @@ class PreviewShareExporter @Inject constructor(
         val customLine: String? = null,
         /** FR-63：颗粒强度 0..100（0 = 关） */
         val grain: Int = 0,
+        /** FR-63：颗粒粗度 1..4（1 = 逐像素，4 = 4×4 一块；默认 1 与旧行为一致） */
+        val grainCoarseness: Int = 1,
+        /** FR-63：亮部颗粒权重 0..100（默认 35：暗部重、亮部轻） */
+        val grainHighlightShare: Int = GrainRenderer.DEFAULT_HIGHLIGHT_SHARE,
         /** FR-62：裁剪矩形（归一化，null = 不裁） */
         val crop: CropMath.Rect? = null,
         /** FR-62：直线校正角度（度；0 = 不校正） */
@@ -365,7 +369,13 @@ class PreviewShareExporter @Inject constructor(
         }
 
         if (options.grain > 0) {
-            val grained = runCatching { GrainRenderer.apply(current, options.grain) }.getOrNull()
+            val grained = runCatching {
+                GrainRenderer.apply(
+                    current, options.grain,
+                    coarseness = options.grainCoarseness,
+                    highlightShare = options.grainHighlightShare
+                )
+            }.getOrNull()
             if (grained != null && grained !== current) {
                 current.recycle()
                 current = grained
