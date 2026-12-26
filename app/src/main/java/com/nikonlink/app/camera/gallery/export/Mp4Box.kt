@@ -169,4 +169,34 @@ object Mp4Box {
         buf.put(type.toByteArray(Charsets.US_ASCII))
         return buf.array()
     }
+
+    /** 需要递归下钻的容器盒类型（其余视为叶子）。 */
+    private val CONTAINERS = setOf(
+        "moov", "trak", "mdia", "minf", "stbl", "edts", "dinf", "mvex",
+        "moof", "traf", "udta", "meta", "ilst"
+    )
+
+    /**
+     * 递归遍历，回调每个盒及其在文件中的位置。
+     *
+     * 只对 [CONTAINERS] 下钻：`stsd`/`stco`/`stsz` 这类虽然内部有结构，
+     * 但它们的「子项」不是盒，继续下钻会把二进制数据当盒头解析出错。
+     */
+    fun walk(file: File, onBox: (Box) -> Unit) {
+        val top = readTopLevel(file)
+        fun rec(box: Box) {
+            onBox(box)
+            if (box.type in CONTAINERS) {
+                children(file, box).forEach { rec(it) }
+            }
+        }
+        top.boxes.forEach { rec(it) }
+    }
+
+    /** 找出所有 `stco` / `co64` 盒（chunk 偏移表，重封装时必须改这些）。 */
+    fun chunkOffsetTables(file: File): List<Box> {
+        val out = mutableListOf<Box>()
+        walk(file) { if (it.type == "stco" || it.type == "co64") out += it }
+        return out
+    }
 }

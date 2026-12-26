@@ -932,6 +932,70 @@
                     android:layout_marginStart="18dp"
                     android:background="@color/divider" />
 
+                <!-- FR-64b：只读探测机身是否支持优化校准写入 -->
+                <LinearLayout
+                    android:id="@+id/rowProbePc"
+                    android:layout_width="match_parent"
+                    android:layout_height="52dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="18dp">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="探测优化校准写入支持"
+                        android:textColor="@color/text_primary"
+                        android:textSize="@dimen/font_body" />
+
+                    <ImageView
+                        android:layout_width="16dp"
+                        android:layout_height="16dp"
+                        android:layout_marginStart="@dimen/space_4"
+                        android:contentDescription="探测"
+                        android:src="@drawable/ic_chevron_right"
+                        app:tint="@color/text_tertiary" />
+                </LinearLayout>
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="@dimen/divider_height"
+                    android:layout_marginStart="18dp"
+                    android:background="@color/divider" />
+
+                <!-- FR-77：视频重封装（moov 前置，不转码） -->
+                <LinearLayout
+                    android:id="@+id/rowRemux"
+                    android:layout_width="match_parent"
+                    android:layout_height="52dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="18dp">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="视频重封装（moov 前置）"
+                        android:textColor="@color/text_primary"
+                        android:textSize="@dimen/font_body" />
+
+                    <ImageView
+                        android:layout_width="16dp"
+                        android:layout_height="16dp"
+                        android:layout_marginStart="@dimen/space_4"
+                        android:contentDescription="重封装"
+                        android:src="@drawable/ic_chevron_right"
+                        app:tint="@color/text_tertiary" />
+                </LinearLayout>
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="@dimen/divider_height"
+                    android:layout_marginStart="18dp"
+                    android:background="@color/divider" />
+
                 <LinearLayout
                     android:id="@+id/rowCheckUpdate"
                     android:layout_width="match_parent"

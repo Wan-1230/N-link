@@ -649,7 +649,7 @@ class ShareActivity : AppCompatActivity() {
                     uris.add(uri)
                 } else {
                     val local = resolveLocalUri(item)
-                    val uri = when {
+                    var uri = when {
                         local != null && item.cameraFile != null ->
                             shareExporter.exportOriginalUri(item.cameraFile, local.toString())
                         local != null -> local
@@ -657,6 +657,12 @@ class ShareActivity : AppCompatActivity() {
                             shareExporter.exportOriginalUri(item.cameraFile, null)
                         else -> null
                     } ?: throw IllegalStateException("尚未下载且相机未连接")
+                    // FR-77：视频原图分享前尝试重封装（moov 前置），让接收方能边下边播。
+                    // 不可重封装（已 faststart / 非 MP4）时 remuxVideoForShare 返回 null，
+                    // 此时保留原 URI —— 这不是失败，只是没必要重封装。
+                    if (item.format == CameraFileFormat.VIDEO) {
+                        shareExporter.remuxVideoForShare(uri, item.fileName)?.let { uri = it }
+                    }
                     uris.add(uri)
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -714,7 +720,7 @@ class ShareActivity : AppCompatActivity() {
                     queue.finish(index, true)
                 } else {
                     val local = resolveLocalUri(item)
-                    val uri = when {
+                    var uri = when {
                         local != null && item.cameraFile != null ->
                             shareExporter.exportOriginalUri(item.cameraFile, local.toString())
                         local != null -> local
@@ -722,6 +728,10 @@ class ShareActivity : AppCompatActivity() {
                             shareExporter.exportOriginalUri(item.cameraFile, null)
                         else -> null
                     } ?: throw IllegalStateException("尚未下载且相机未连接")
+                    // FR-77：同串行路径，视频先尝试重封装（moov 前置）
+                    if (item.format == CameraFileFormat.VIDEO) {
+                        shareExporter.remuxVideoForShare(uri, item.fileName)?.let { uri = it }
+                    }
                     uris.add(uri)
                     queue.finish(index, true)
                 }

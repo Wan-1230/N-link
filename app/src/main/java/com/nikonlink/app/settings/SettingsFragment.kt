@@ -129,6 +129,14 @@ class SettingsFragment : Fragment(), GlassInsetAware {
     @Inject
     lateinit var liveViewManager: com.nikonlink.app.camera.liveview.LiveViewManager
 
+    /** FR-64b：Picture Control 写入通道（只在「开发选项」里手动触发） */
+    @Inject
+    lateinit var ptpSession: com.nikonlink.app.device.ptp.PtpSessionManager
+
+    /** FR-64b：写侧闸门（默认开，出问题时可单项关闭） */
+    @Inject
+    lateinit var connFlagsLocal: com.nikonlink.app.device.connect.ConnFlags
+
     /** 检查更新防抖时间戳：1.5s 内重复点击忽略（PRD S3 / AC-5） */
     private var lastUpdateClickAt = 0L
 
@@ -505,6 +513,20 @@ class SettingsFragment : Fragment(), GlassInsetAware {
             evidencePackLauncher.launch("n-link_evidence_${System.currentTimeMillis()}.md")
         }
 
+        // FR-64b：Picture Control 只读探测（连上相机后可验证协议层是否通）
+        binding.rowProbePc.pressEffect()
+        binding.rowProbePc.setOnClickListener {
+            eventLogger.event("setting", "key" to "probe_pc")
+            probePictureControl()
+        }
+
+        // FR-77：视频重封装（moov 前置，不转码）
+        binding.rowRemux.pressEffect()
+        binding.rowRemux.setOnClickListener {
+            eventLogger.event("setting", "key" to "remux_video")
+            remuxPicker.launch(arrayOf("video/*"))
+        }
+
         // 检查更新：查 GitHub Releases latest，任何失败只降级提示、不误报新版本
         binding.rowCheckUpdate.pressEffect()
         binding.rowCheckUpdate.setOnClickListener { checkUpdate() }
@@ -868,6 +890,97 @@ class SettingsFragment : Fragment(), GlassInsetAware {
                 transferNotes = transferNotes
             )
         )
+    }
+
+    /**
+     * FR-64b：只读探测机身是否支持 Picture Control 写入。
+     *
+     * **只探测不写**。这是操作者拿到包后、没有相机时也能验证协议层的第一步：
+     * 连上相机点一下，日志会记下「是否宣告 / 是否可写 / 当前槽 / 可选槽列表」。
+     * 探测失败不算错误（很多机型不支持），只说清楚结论。
+     */
+    private fun probePictureControl() {
+        if (!connFlagsLocal.isEnabled(com.nikonlink.app.device.connect.ConnFlags.NP3_WRITE)) {
+            NlFeedback.show(requireContext(), "NP3 写入已关闭（设置 → 开发选项）")
+            return
+        }
+        if (!ptpSession.isConnected()) {
+            NlFeedback.show(requireContext(), "请先连接相机（USB 或 WiFi）")
+            return
+        }
+        eventLogger.event("setting", "key" to "probe_picture_control")
+        viewLifecycleOwner.lifecycleScope.launch {
+            val channel = com.nikonlink.app.camera.gallery.export.PtpPictureControlChannel(ptpSession)
+            val result = runCatching { channel.probe() }.getOrNull()
+            val msg = if (result == null) {
+                "这台机身不支持 Picture Control 写入（未拿到可选槽列表）"
+            } else {
+                val (family, sel) = result
+                "支持写入：格式族 ${family.label}，当前槽 ${sel.current}，" +
+                    "可选 ${sel.choices.joinToString(",")}，可写=${sel.writable}"
+            }
+            NlFeedback.show(requireContext(), msg)
+            NlGlass.dialog(requireContext())
+                .setTitle("Picture Control 探测")
+                .setMessage(msg)
+                .setPositiveButton("确定", null)
+                .show()
+        }
+    }
+
+    /**
+     * FR-77：把当前视频重封装成 moov 前置版本（不转码）。
+     * 用系统文件选择器挑一个本地视频，输出到同目录的 `_fs.mp4`。
+     */
+    private val remuxPicker = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        viewLifecycleOwner.lifecycleScope.launch {
+            val name = runCatching {
+                requireContext().contentResolver.query(uri, null, null, null, null)?.use { c ->
+                    if (c.moveToFirst()) {
+                        val i = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                        if (i >= 0) c.getString(i) else null
+                    } else null
+                }
+            }.getOrNull() ?: "video.mp4"
+
+            val out = withContext(Dispatchers.IO) {
+                runCatching {
+                    val dir = File(requireContext().getExternalFilesDir(null) ?: requireContext().cacheDir, "remux")
+                        .apply { mkdirs() }
+                    val src = File(dir, "in_${System.currentTimeMillis()}_$name")
+                    requireContext().contentResolver.openInputStream(uri)?.use { input ->
+                        src.outputStream().use { o -> input.copyTo(o) }
+                    }
+                    val dst = File(dir, "${name.substringBeforeLast('.')}_fs.mp4")
+                    val r = com.nikonlink.app.camera.gallery.export.Mp4Remux
+                        .remux(src, dst, fastStart = true)
+                    src.delete()
+                    r
+                }
+            }
+            val msg = out.fold(
+                onSuccess = { r ->
+                    if (r.fastStartApplied) {
+                        "重封装完成：已搬移 moov 前置，修补 ${r.patchedOffsets} 个偏移项\n${r.output.absolutePath}"
+                    } else {
+                        "无需重封装：这个文件已经是 moov 前置（已复制一份）\n${r.output.absolutePath}"
+                    }
+                },
+                onFailure = { e ->
+                    val reason = (e as? com.nikonlink.app.camera.gallery.export.Mp4Remux.FailureException)
+                        ?.reason?.label ?: e.message ?: "未知错误"
+                    "重封装失败：$reason"
+                }
+            )
+            NlGlass.dialog(requireContext())
+                .setTitle("视频重封装")
+                .setMessage(msg)
+                .setPositiveButton("确定", null)
+                .show()
+        }
     }
 
     /** 复制群号到剪贴板；Android 13+ 系统自带复制气泡，只在低版本或失败时提示 */

@@ -97,7 +97,11 @@ object UiFlags {
      */
     const val RAW_PAIR = "v25_raw_pair"
 
-    // ─── v4.1 新增闸门（PRD v4.1 §四，默认关；关 = 回到 v3.5.0 行为） ───
+    // ─── v4.1 新增闸门（PRD v4.1 §四） ───
+    //
+    // **当前默认值：全部打开**（2026-12-26 按操作者指令改为默认开）。
+    // 每个闸门仍可独立关闭；关掉任一项 = 该功能回到 v3.5.0 的实现路径。
+    // 保留闸门的理由是回退能力，不是功能开关——出问题时可以只关一项定位。
 
     /** FR-60：LUT 库（文件夹导入/分类/强度/旁路/批量） */
     const val LUT_LIBRARY = "v41_lut_library"
@@ -147,18 +151,18 @@ object UiFlags {
         PROTECT_SELECT to true,
         TONE_TOOLS to true,
         RAW_PAIR to true,
-        LUT_LIBRARY to false,
-        LV_LUT to false,
-        EXPORT_TEMPLATES to false,
-        EXPORT_CUSTOM_WATERMARK to false,
-        CROP_EXPORT to false,
-        EXPORT_GRAIN to false,
-        AF_ECHO_RECT to false,
-        BATCH_EXPORT to false,
-        PROGRESSIVE_HEADER to false,
-        TRANSFER_LV_POLICY to false,
-        ADAPTIVE_CHUNK to false,
-        AP_LV_PROFILE_TIER to false,
+        LUT_LIBRARY to true,
+        LV_LUT to true,
+        EXPORT_TEMPLATES to true,
+        EXPORT_CUSTOM_WATERMARK to true,
+        CROP_EXPORT to true,
+        EXPORT_GRAIN to true,
+        AF_ECHO_RECT to true,
+        BATCH_EXPORT to true,
+        PROGRESSIVE_HEADER to true,
+        TRANSFER_LV_POLICY to true,
+        ADAPTIVE_CHUNK to true,
+        AP_LV_PROFILE_TIER to true,
     )
 
     /**

@@ -16,6 +16,7 @@ import com.nikonlink.app.camera.gallery.export.FrameTemplate
 import com.nikonlink.app.camera.gallery.export.GrainRenderer
 import com.nikonlink.app.camera.gallery.export.LosslessCrop
 import com.nikonlink.app.camera.gallery.export.LosslessCropPlan
+import com.nikonlink.app.camera.gallery.export.Mp4Remux
 import com.nikonlink.app.camera.gallery.export.Np3Curve
 import com.nikonlink.app.camera.gallery.export.TemplateRenderer
 import com.nikonlink.app.camera.gallery.export.WatermarkSpec
@@ -588,4 +589,44 @@ class PreviewShareExporter @Inject constructor(
 
     private fun fileProviderUri(file: File): Uri =
         FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+
+    /**
+     * FR-77：把一个视频文件重封装为「moov 前置」的版本，返回可直接分享的 URI。
+     *
+     * 用途：相机/手机录的 MOV/MP4 常把 `moov` 放在文件尾（边写边录的必然结果），
+     * 微信、部分播放器、网页播放器都要求 moov 在前才能边下边播。重封装不转码，
+     * 只把 moov 搬前面并重算 chunk 偏移 —— 画质零损失、元数据全保留。
+     *
+     * @return 成功返回新文件 URI；不可重封装（非 MP4 / 分片 / 已 faststart）返回 null，
+     *         调用方据此回退到原文件（**不是失败**，只是没必要重封装）
+     */
+    suspend fun remuxVideoForShare(uri: Uri, displayName: String): Uri? = withContext(Dispatchers.IO) {
+        val shareDir = File(context.cacheDir, SHARE_SUB_DIR).apply { mkdirs() }
+        val src = File(shareDir, "vsrc_${System.nanoTime()}_${displayName.substringAfterLast('/')}")
+        val input = if (uri.scheme == "file") {
+            uri.path?.let { File(it).inputStream() }
+        } else {
+            context.contentResolver.openInputStream(uri)
+        }
+        val copied = runCatching {
+            input?.use { stream -> src.outputStream().use { out -> stream.copyTo(out) } }
+        }.getOrNull() != null
+        if (!copied || src.length() == 0L) {
+            src.delete()
+            return@withContext null
+        }
+        val base = displayName.substringAfterLast('/').substringBeforeLast('.')
+            .ifBlank { "video" }
+        val dst = File(shareDir, "${base}_fs_${System.nanoTime()}.mp4")
+        val out = runCatching {
+            val r = Mp4Remux.remux(src, dst, fastStart = true)
+            if (r.fastStartApplied) fileProviderUri(dst) else null
+        }.onFailure { e ->
+            // 不可重封装是正常情况（已 faststart / 非 mp4），只记日志不打扰用户
+            Timber.tag(TAG).i("Remux skipped: ${e.message}")
+        }.getOrNull()
+        src.delete()
+        if (out == null) dst.delete()
+        out
+    }
 }

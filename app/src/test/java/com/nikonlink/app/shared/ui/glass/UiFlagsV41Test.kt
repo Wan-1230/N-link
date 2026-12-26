@@ -10,8 +10,11 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * FR-60~86：v4.1 全部闸门默认关、可独立开关，且不影响既有闸门。
- * 这是「关闸 = 回到 v3.5.0 行为」的机器可验证口径。
+ * FR-60~86：v4.1 全部闸门**默认开**、可独立关闭，且不影响既有闸门。
+ *
+ * 默认值在 2026-12-26 按操作者指令从「全关」改为「全开」。
+ * 保留闸门的意义变成「出问题时可单项回退到 v3.5.0 路径」，
+ * 所以这里改为验证：默认开 + 每项可独立关 + 互不连带。
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -41,23 +44,23 @@ class UiFlagsV41Test {
     }
 
     @Test
-    fun `全部 v4-1 闸门默认关`() {
+    fun `全部 v4-1 闸门默认开`() {
         v41Gates.forEach { (key, read) ->
-            assertFalse("$key 应默认关", read(ctx))
+            assertTrue("$key 应默认开", read(ctx))
         }
     }
 
     @Test
-    fun `每个闸门可独立开关且互不影响`() {
+    fun `每个闸门可独立关闭且互不影响`() {
         v41Gates.forEach { (key, read) ->
-            UiFlags.set(ctx, key, true)
-            assertTrue("$key 开", read(ctx))
-            // 其它闸门仍应保持关（除非之前被打开过）
-            v41Gates.filter { it.first != key }.forEach { (other, otherRead) ->
-                assertFalse("$key 打开不应连带打开 $other", otherRead(ctx))
-            }
             UiFlags.set(ctx, key, false)
             assertFalse("$key 关", read(ctx))
+            // 其它闸门仍应保持默认开（除非之前被关过）
+            v41Gates.filter { it.first != key }.forEach { (other, otherRead) ->
+                assertTrue("$key 关闭不应连带关闭 $other", otherRead(ctx))
+            }
+            UiFlags.set(ctx, key, true)
+            assertTrue("$key 开", read(ctx))
         }
     }
 
@@ -67,8 +70,8 @@ class UiFlagsV41Test {
         assertTrue(UiFlags.toneToolsEnabled(ctx))
         assertTrue(UiFlags.rawPairEnabled(ctx))
         assertTrue(UiFlags.protectSelectEnabled(ctx))
-        // 打开 v4.1 全部闸门后，既有闸门语义不变
-        v41Gates.forEach { (key, _) -> UiFlags.set(ctx, key, true) }
+        // 关闭 v4.1 全部闸门后，既有闸门语义不变
+        v41Gates.forEach { (key, _) -> UiFlags.set(ctx, key, false) }
         assertTrue(UiFlags.toneToolsEnabled(ctx))
         assertTrue(UiFlags.rawPairEnabled(ctx))
     }

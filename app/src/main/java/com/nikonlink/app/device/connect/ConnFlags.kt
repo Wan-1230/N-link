@@ -676,6 +676,17 @@ class ConnFlags @Inject constructor(
         const val AP_LV_PROFILE_ALIGN = "v341_ap_lv_profile_align"
 
         /**
+         * FR-64b：允许把 `.NP3` 优化校准写入机身槽位（C1–C9）。
+         *
+         * **默认开**（2026-12-26 按操作者指令）。这是**写侧**操作：会通过
+         * `0x90CD`/`0x940E` 往机身写对象，写入前后各读一次做校验，失败自动回滚。
+         *
+         * 关掉它 = 完全不发写侧操作码，只保留本地 `.NP3` 解析与应用（FR-64a）。
+         * 出问题时的回退出口就是关这一项。
+         */
+        const val NP3_WRITE = "v41_np3_write"
+
+        /**
          * 连接前的可达性探测只做 TCP 建链，不再发 PTP/IP InitCommand。
          *
          * 尼康机身同时只接受一个 PTP/IP 客户端：我们自己发出的探测握手会占住这个槽，
@@ -863,6 +874,7 @@ class ConnFlags @Inject constructor(
             // 第四项（2026-10-19 续）：前三项 + 连续拉取都没动到「每帧多少字节」，
             // 而参考实现在 AP 下流畅恰恰是因为它不写 0xD1AC。单独一条，可独立关闸。
             AP_LV_PROFILE_ALIGN to true,
+            NP3_WRITE to true,
             // ── 以下四条默认关：AP / STA 连接方式回退到 v3.0.0 正式版行为 ──
             // 2026-10-07 用户决策：连接方式先退回 v3.0.0 观察，不带新逻辑上线，
             // 优化留待后续单独一轮。代码一行未动，只改默认值 —— 随时可拨回 true。
