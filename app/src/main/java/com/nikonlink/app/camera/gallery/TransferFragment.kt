@@ -12,6 +12,11 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.util.TypedValue
+import android.view.Gravity
+import android.widget.LinearLayout
+import androidx.core.view.ViewCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
+import androidx.core.view.updateLayoutParams
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -37,7 +42,6 @@ import com.nikonlink.app.shared.ui.glass.GlassTopBar
 import com.nikonlink.app.shared.ui.glass.NlGlass
 import com.nikonlink.app.shared.ui.glass.UiFlags
 import com.nikonlink.app.shared.ui.glass.applyGlass
-import com.nikonlink.app.shared.ui.glass.growForLargeFont
 import com.nikonlink.app.shared.ui.glass.renderChipBackground
 import com.nikonlink.app.MainActivity
 import com.nikonlink.app.R
@@ -52,7 +56,7 @@ import javax.inject.Inject
 
 /**
  * Tab2 相机相册（黑白极简）
- * 分类标签 + 3 列网格实时预览 + 长按多选 + 底部悬浮操作栏 + 全屏预览
+ * 分类标签 + 自适应网格实时预览 + 长按多选 + 底部悬浮操作栏 + 全屏预览
  */
 @AndroidEntryPoint
 class TransferFragment : Fragment(), GlassInsetAware {
@@ -65,7 +69,7 @@ class TransferFragment : Fragment(), GlassInsetAware {
      * 照片能滚到玻璃底下 → 看得到真透景），贴底的分段标签行用 margin 抬起来。
      */
     private var dockInsetGrid: DockInset? = null
-    private var dockInsetTabs: DockInset? = null
+    private var dockInsetFooter: DockInset? = null
     private val viewModel: TransferViewModel by viewModels()
 
     @Inject
@@ -138,6 +142,7 @@ class TransferFragment : Fragment(), GlassInsetAware {
 
     /** 视S2：骨架屏呼吸动画——0.45↔1.0 alpha，Motion.SLOW 一拍，与玻璃曲线同族 */
     private fun startSkeletonPulse() {
+        if (!UiFlags.motionEnabled(requireContext())) return
         if (skeletonPulse?.isRunning == true) return
         val view = binding.skeletonGrid
         skeletonPulse = android.animation.ObjectAnimator
@@ -186,11 +191,9 @@ class TransferFragment : Fragment(), GlassInsetAware {
         // 两面玻璃各采一张会糊出两个瞬间，接缝一眼就看出来了。
         glassBackdrop = (activity as? MainActivity)?.dockBackdrop
         dockInsetGrid = DockInset(binding.gridPhotos)
-        dockInsetTabs = DockInset(binding.albumTabRow)
-        // §7.3：大字档下先加高胶囊，再让 DockInset 按长高后的标签行算内衬
-        binding.albumTabPill.growForLargeFont()
-        // 标签行的高度要到首次布局才量得准；量准之后补算一次内衬，否则最后一行少让一条
-        binding.albumTabRow.post { if (_binding != null) applyDockSpace() }
+        dockInsetFooter = DockInset(binding.albumFooter)
+        // 相册操作区按实际宽高重排，标签尺寸随字体增长。
+        setupAdaptiveChrome()
         restyleGlass()
         UiFlags.observe(this) { restyleGlass() }
         super.onViewCreated(view, savedInstanceState)
@@ -199,12 +202,21 @@ class TransferFragment : Fragment(), GlassInsetAware {
         setupAlbumTabs()
         setupPullRefresh()
         setupActions()
+        savedInstanceState?.getString(STATE_ALBUM_BEFORE_MARKED)?.let { name ->
+            albumBeforeMarked = AlbumSource.entries.firstOrNull { it.name == name } ?: AlbumSource.CAMERA
+        }
+        if (multiSelectMode || savedInstanceState?.getBoolean(STATE_MULTI_SELECT) == true) {
+            setMultiSelectMode(true)
+        }
         observe()
         observeDownloadStats()
-        // holdPages：首进相册页不逐页发射中间态（handle 原始序与倒序展示几乎逆序，
-        // DiffUtil 会拖着视口来回跳动），等全量拉取完成后一次性提交排序后的最终列表
-        viewModel.fetchPhotos(holdPages = true)
         consumeDeepLink()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean(STATE_MULTI_SELECT, multiSelectMode)
+        outState.putString(STATE_ALBUM_BEFORE_MARKED, albumBeforeMarked.name)
+        super.onSaveInstanceState(outState)
     }
 
     /**
@@ -222,6 +234,197 @@ class TransferFragment : Fragment(), GlassInsetAware {
         } else {
             requestMediaPermission()
         }
+    }
+
+    private val largeAlbumText: Boolean
+        get() = GlassTokens.largeFont(requireContext())
+
+    private val compactHeight: Boolean
+        get() = binding.albumFooter.orientation == LinearLayout.HORIZONTAL
+
+    private val albumTouchTarget: Int
+        get() = resources.getDimensionPixelSize(
+            if (largeAlbumText) R.dimen.touch_target_primary else R.dimen.touch_target_min
+        )
+
+    private fun setupAdaptiveChrome() {
+        val target = albumTouchTarget
+        listOf(binding.btnRefresh, binding.btnSkipDownloaded).forEach {
+            it.layoutParams = it.layoutParams.apply {
+                width = target
+                height = target
+            }
+            it.isFocusable = true
+        }
+        listOf(
+            binding.btnSort, binding.btnMultiSelect, binding.btnQueue,
+            binding.btnMark, binding.btnSelectAll, binding.btnShare,
+            binding.btnDelete, binding.btnDownload
+        ).forEach {
+            it.minHeight = target
+            it.minWidth = target
+            it.gravity = Gravity.CENTER
+            it.setPaddingRelative(it.paddingStart, dp(8), it.paddingEnd, dp(8))
+            it.isFocusable = true
+            ViewCompat.setAccessibilityDelegate(it, object : androidx.core.view.AccessibilityDelegateCompat() {
+                override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfoCompat) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    info.className = android.widget.Button::class.java.name
+                }
+            })
+        }
+        binding.topBar.addOnLayoutChangeListener { _, l, _, r, _, oldL, _, oldR, _ ->
+            if (r - l != oldR - oldL) updateTopBarLayout()
+        }
+        setupCompactAlbum()
+        binding.albumTabsScroll.addOnLayoutChangeListener { _, l, _, r, _, oldL, _, oldR, _ ->
+            if (r - l != oldR - oldL) updateAlbumTabWidths()
+        }
+        binding.albumTabs.addOnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
+            if (r - l != oldR - oldL || b - t != oldB - oldT) {
+                renderAlbumTabs(viewModel.activeAlbum.value)
+            }
+        }
+        binding.albumFooter.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+            if (bottom - top != oldBottom - oldTop) applyDockSpace()
+        }
+    }
+
+    /** 矮窗口只保留上下两行。复用原来的筛选、队列和进度控件，切换布局时保留所有操作状态。 */
+    private fun setupCompactAlbum() {
+        val extras = listOf(binding.btnQueue, binding.chipRow, binding.tvDownloadStats)
+        val originalParams = extras.associateWith { it.layoutParams }
+        binding.root.addOnLayoutChangeListener { _, _, top, _, bottom, _, _, _, _ ->
+            if (_binding == null) return@addOnLayoutChangeListener
+            val height = bottom - top - ((activity as? MainActivity)?.dockSpace() ?: 0)
+            val compact = height < dp(if (largeAlbumText) 500 else 440)
+            if (height <= 0 || compact == compactHeight) return@addOnLayoutChangeListener
+
+            binding.albumFooter.orientation = if (compact) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            listOf(binding.bottomBar, binding.albumTabRow).forEach { section ->
+                section.updateLayoutParams<LinearLayout.LayoutParams> {
+                    width = if (compact) 0 else ViewGroup.LayoutParams.MATCH_PARENT
+                    weight = if (compact) 1f else 0f
+                    bottomMargin = if (!compact && section == binding.bottomBar) dp(12) else 0
+                }
+            }
+            binding.chipScroll.visibility = if (compact) View.GONE else View.VISIBLE
+            extras.forEach { (it.parent as ViewGroup).removeView(it) }
+            if (compact) {
+                extras.forEach { control ->
+                    val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
+                    binding.albumTopActions.addView(control, LinearLayout.LayoutParams(wrap, wrap).apply {
+                        marginStart = dp(12)
+                    })
+                }
+            } else {
+                binding.albumFooter.addView(binding.btnQueue, 0, originalParams.getValue(binding.btnQueue))
+                binding.chipScroll.addView(binding.chipRow, originalParams.getValue(binding.chipRow))
+                binding.root.addView(binding.tvDownloadStats, originalParams.getValue(binding.tvDownloadStats))
+            }
+            binding.swipeRefresh.updateLayoutParams<ConstraintLayout.LayoutParams> {
+                topToBottom = if (compact) R.id.topDivider else R.id.tvDownloadStats
+            }
+            updateTopBarLayout()
+            applyDockSpace()
+        }
+    }
+
+    private fun updateTopBarLayout() {
+        if (_binding == null) return
+        val bar = binding.topBar
+        val available = bar.width - bar.paddingLeft - bar.paddingRight
+        if (available <= 0) return
+        binding.albumTopActions.measure(
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        )
+        val titleWidth = binding.tvTitle.paint.measureText(binding.tvTitle.text.toString()).toInt() + dp(16)
+        val oneRow = compactHeight || titleWidth + binding.albumTopActions.measuredWidth <= available
+        val orientation = if (oneRow) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        val titleParams = binding.tvTitle.layoutParams as LinearLayout.LayoutParams
+        val actionParams = binding.albumTopActionsScroll.layoutParams as LinearLayout.LayoutParams
+        val titleWidthTarget = when {
+            !oneRow -> ViewGroup.LayoutParams.MATCH_PARENT
+            compactHeight -> minOf(titleWidth, available / 3)
+            else -> 0
+        }
+        val titleWeight = if (oneRow && !compactHeight) 1f else 0f
+        val actionWidth = when {
+            !oneRow -> ViewGroup.LayoutParams.MATCH_PARENT
+            compactHeight -> 0
+            else -> ViewGroup.LayoutParams.WRAP_CONTENT
+        }
+        if (bar.orientation == orientation && titleParams.width == titleWidthTarget &&
+            titleParams.weight == titleWeight && actionParams.width == actionWidth) return
+        bar.orientation = orientation
+        binding.tvTitle.maxLines = if (oneRow) 1 else 2
+        titleParams.width = titleWidthTarget
+        titleParams.weight = titleWeight
+        actionParams.width = actionWidth
+        actionParams.weight = if (oneRow && compactHeight) 1f else 0f
+        binding.tvTitle.layoutParams = titleParams
+        binding.albumTopActionsScroll.layoutParams = actionParams
+    }
+
+    private fun updateAlbumTabWidths() {
+        if (_binding == null) return
+        val tabs = listOf(binding.tabCameraPhotos, binding.tabMarkedPhotos, binding.tabLocalPhotos)
+        val available = binding.albumTabsScroll.width - binding.albumTabPill.paddingLeft -
+            binding.albumTabPill.paddingRight
+        if (available <= 0) return
+        val labelWidth = tabs.maxOf {
+            kotlin.math.ceil(it.paint.measureText(it.text.toString()).toDouble()).toInt() +
+                it.paddingLeft + it.paddingRight
+        }
+        val width = maxOf(available / tabs.size, labelWidth, albumTouchTarget)
+        tabs.forEach { tab ->
+            tab.minHeight = albumTouchTarget
+            tab.isFocusable = true
+            if (tab.layoutParams.width != width) {
+                tab.layoutParams = tab.layoutParams.apply { this.width = width }
+            }
+        }
+        binding.albumTabs.post {
+            if (_binding != null) renderAlbumTabs(viewModel.activeAlbum.value)
+        }
+    }
+
+    private fun updateGridColumns() {
+        if (_binding == null) return
+        val grid = binding.gridPhotos
+        val layoutManager = grid.layoutManager as? GridLayoutManager ?: return
+        val available = grid.width - grid.paddingLeft - grid.paddingRight
+        if (available <= 0) return
+        val minCell = resources.getDimensionPixelSize(
+            if (largeAlbumText) R.dimen.album_cell_large else R.dimen.album_cell_min
+        )
+        val textGrowth = (resources.configuration.fontScale / GlassTokens.LARGE_FONT_SCALE).coerceAtLeast(1f)
+        val columns = (available / (minCell * textGrowth).toInt()).coerceAtLeast(1)
+        val cellEdge = (available / columns - dp(4)).coerceAtLeast(1)
+        for (rowIndex in 0 until binding.skeletonGrid.childCount) {
+            val row = binding.skeletonGrid.getChildAt(rowIndex) as LinearLayout
+            if (row.childCount != columns) {
+                row.removeAllViews()
+                repeat(columns) {
+                    row.addView(View(requireContext()).apply { setBackgroundResource(R.drawable.bg_skeleton) })
+                }
+            }
+            for (column in 0 until row.childCount) {
+                row.getChildAt(column).layoutParams = LinearLayout.LayoutParams(0, cellEdge, 1f).apply {
+                    setMargins(dp(2), dp(2), dp(2), dp(2))
+                }
+            }
+        }
+        if (layoutManager.spanCount == columns) return
+        dragSelect?.cancel()
+        val first = layoutManager.findFirstVisibleItemPosition()
+        val offset = layoutManager.findViewByPosition(first)?.top?.minus(grid.paddingTop) ?: 0
+        layoutManager.spanCount = columns
+        layoutManager.initialPrefetchItemCount = columns * PREFETCH_ROWS
+        grid.invalidateItemDecorations()
+        if (first != RecyclerView.NO_POSITION) layoutManager.scrollToPositionWithOffset(first, offset)
+        grid.post { if (_binding != null) requestVisibleThumbnails() }
     }
 
     private fun setupGrid() {
@@ -245,7 +448,7 @@ class TransferFragment : Fragment(), GlassInsetAware {
             onItemLongClick = { file, position ->
                 // 模块 4.4：长按进入多选并选中起点，随后不抬手滑动即进入拖动多选
                 if (!multiSelectMode) setMultiSelectMode(true)
-                viewModel.toggleSelection(file.handle)
+                viewModel.setSelectionRange(listOf(file.handle), true)
                 dragSelect?.onDragStart(position)
             },
             onRequestThumb = { file -> viewModel.requestThumbnail(file.handle) },
@@ -256,15 +459,20 @@ class TransferFragment : Fragment(), GlassInsetAware {
                 viewModel.toggleGroupSelection(handles)
             }
         )
+        adapter.stateRestorationPolicy = RecyclerView.Adapter.StateRestorationPolicy.PREVENT_WHEN_EMPTY
         binding.gridPhotos.layoutManager = GridLayoutManager(requireContext(), 3).apply {
             // 日期标题行占满整行，照片格子各占 1 列
             spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
                 override fun getSpanSize(position: Int): Int =
-                    if (adapter.isHeaderAt(position)) 3 else 1
+                    if (adapter.isHeaderAt(position)) spanCount else 1
             }
             initialPrefetchItemCount = 9
         }
         binding.gridPhotos.adapter = adapter
+        binding.gridPhotos.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
+            if (right - left != oldRight - oldLeft) updateGridColumns()
+        }
+        binding.gridPhotos.post { if (_binding != null) updateGridColumns() }
         // 外层尺寸不随内容变化（match_parent），固定尺寸可省掉每次 notify 后的 requestLayout。
         binding.gridPhotos.setHasFixedSize(true)
         // 屏幕外多留几屏已绑定 ViewHolder：来回快滑时命中缓存，少了重新 bind 的文本/监听/图片set。
@@ -317,7 +525,7 @@ class TransferFragment : Fragment(), GlassInsetAware {
      * 上下各多取两行做预热，减少再次滑动时出现的白块。
      *
      * 尾部预取：距列表尾部不足一个预取窗口时，把预热窗口之后的下一屏
-     * （[PREFETCH_SPAN]，3 列 × 3 行）一并提前拉好，翻到底前格子已是现成位图。
+     * （当前列数 × [PREFETCH_ROWS] 行）一并提前拉好，翻到底前格子已是现成位图。
      * 只向下预取：相册默认按拍摄时间倒序（新照片在前），向下翻是主导浏览方向。
      *
      * 整个范围（含预取段）同步交给 VM（[TransferViewModel.notifyVisibleThumbWindow]）：
@@ -327,15 +535,17 @@ class TransferFragment : Fragment(), GlassInsetAware {
     private fun requestVisibleThumbnails() {
         if (_binding == null) return
         val lm = binding.gridPhotos.layoutManager as? GridLayoutManager ?: return
-        val first = (lm.findFirstVisibleItemPosition() - PRELOAD_SPAN).coerceAtLeast(0)
-        val last = (lm.findLastVisibleItemPosition() + PRELOAD_SPAN)
+        val preload = lm.spanCount * PRELOAD_ROWS
+        val prefetch = lm.spanCount * PREFETCH_ROWS
+        val first = (lm.findFirstVisibleItemPosition() - preload).coerceAtLeast(0)
+        val last = (lm.findLastVisibleItemPosition() + preload)
             .coerceAtMost(adapter.itemCount - 1)
         if (last < first) return
         val count = adapter.itemCount
         // 接近尾部（余量不足一屏）时把请求与窗口都延到预取段；中途停留维持原窗口，
         // 不为看不见的照片烧串行 PTP 带宽
-        val end = if (last + PREFETCH_SPAN >= count - 1) {
-            (last + PREFETCH_SPAN).coerceAtMost(count - 1)
+        val end = if (last + prefetch >= count - 1) {
+            (last + prefetch).coerceAtMost(count - 1)
         } else {
             last
         }
@@ -475,6 +685,10 @@ class TransferFragment : Fragment(), GlassInsetAware {
                 text = filter.label
                 setTextSize(TypedValue.COMPLEX_UNIT_PX, resources.getDimensionPixelSize(R.dimen.font_caption).toFloat())
                 maxLines = 1
+                minHeight = albumTouchTarget
+                minWidth = albumTouchTarget
+                gravity = Gravity.CENTER
+                isFocusable = true
                 setPadding(dp(16), dp(7), dp(16), dp(7))
                 val lp = android.widget.LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -493,6 +707,10 @@ class TransferFragment : Fragment(), GlassInsetAware {
             text = "未下载"
             setTextSize(TypedValue.COMPLEX_UNIT_PX, resources.getDimensionPixelSize(R.dimen.font_caption).toFloat())
             maxLines = 1
+            minHeight = albumTouchTarget
+            minWidth = albumTouchTarget
+            gravity = Gravity.CENTER
+            isFocusable = true
             setPadding(dp(16), dp(7), dp(16), dp(7))
             val lp = android.widget.LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -511,6 +729,7 @@ class TransferFragment : Fragment(), GlassInsetAware {
     private fun renderChips(current: PhotoFilter) {
         chipViews.forEach { (filter, chip) ->
             val selected = filter == current
+            chip.isSelected = selected
             chip.renderChipBackground(selected)
             chip.setTextColor(
                 ContextCompat.getColor(
@@ -557,6 +776,7 @@ class TransferFragment : Fragment(), GlassInsetAware {
         val chip = chipNotDownloaded ?: return
         chip.visibility =
             if (viewModel.activeAlbum.value == AlbumSource.CAMERA) View.VISIBLE else View.GONE
+        chip.isSelected = enabled
         chip.renderChipBackground(enabled)
         chip.setTextColor(
             ContextCompat.getColor(
@@ -590,6 +810,11 @@ class TransferFragment : Fragment(), GlassInsetAware {
         } else {
             viewModel.skipDownloadedInMarks.value
         }
+        binding.topBar.post { if (_binding != null) updateTopBarLayout() }
+        btn.isSelected = enabled
+        ViewCompat.setStateDescription(btn, getString(
+            if (enabled) R.string.album_filter_on else R.string.album_filter_off
+        ))
         if (enabled) {
             // 开启过滤：黑底白字图标，一眼看出开关已拨到「跳过」
             btn.background = ContextCompat.getDrawable(requireContext(), R.drawable.bg_chip_selected)
@@ -658,10 +883,9 @@ class TransferFragment : Fragment(), GlassInsetAware {
             AlbumSource.MARKED to binding.tabMarkedPhotos,
             AlbumSource.LOCAL to binding.tabLocalPhotos
         )
-        var selectedIndex = 0
         tabs.forEach { (tabSource, tab) ->
             val selected = tabSource == source
-            if (selected) selectedIndex = tabs.keys.indexOf(tabSource)
+            tab.isSelected = selected
             tab.setTextColor(
                 ContextCompat.getColor(
                     requireContext(),
@@ -672,34 +896,31 @@ class TransferFragment : Fragment(), GlassInsetAware {
                 if (selected) android.graphics.Typeface.DEFAULT_BOLD
                 else android.graphics.Typeface.DEFAULT
         }
-        // 模块 4.5：选中胶囊滑动到目标 Tab（180ms）；首次渲染直接落位不平移动画。
-        // 指示器宽度 = 行宽 / Tab 数（运行时设置），translationX = 序号 × 段宽
-        // （FrameLayout 子 View 已落在 padding 内侧，无需再加 paddingLeft）
-        val row = binding.tabCameraPhotos.parent as? android.view.ViewGroup ?: return
-        fun applyIndicator(retries: Int) {
-            if (_binding == null) return
-            // MainActivity 四 Fragment 常驻、本页初始 hidden（GONE 不参与布局），
-            // onViewCreated 阶段 row.width 必为 0——旧版此时静默放弃，指示器永远
-            // 停在全宽黑胶囊（表现为「底部只见 1 个 Tab」）。这里改为有限次重试，
-            // 直到页面 show() 后完成首次布局再落位。
-            val rowWidth = row.width - row.paddingLeft - row.paddingRight
-            if (rowWidth <= 0) {
-                if (retries > 0) binding.tabIndicator.postDelayed({ applyIndicator(retries - 1) }, 64)
-                return
-            }
-            val segWidth = rowWidth / tabs.size
-            if (binding.tabIndicator.layoutParams.width != segWidth) {
-                binding.tabIndicator.layoutParams.width = segWidth
-                binding.tabIndicator.requestLayout()
+        binding.albumTabs.post {
+            if (_binding == null) return@post
+            val selected = tabs.getValue(viewModel.activeAlbum.value)
+            if (selected.width <= 0) return@post
+            if (binding.tabIndicator.layoutParams.width != selected.width ||
+                binding.tabIndicator.layoutParams.height != selected.height) {
+                binding.tabIndicator.layoutParams = binding.tabIndicator.layoutParams.apply {
+                    width = selected.width
+                    height = selected.height
+                }
             }
             GlassMotion.slidePill(
                 binding.tabIndicator,
-                selectedIndex * segWidth.toFloat(),
+                selected.left.toFloat(),
                 animated = tabIndicatorInitialized,
             )
+            val scroll = binding.albumTabsScroll
+            val x = (selected.left + selected.width / 2 - scroll.width / 2).coerceAtLeast(0)
+            if (tabIndicatorInitialized && UiFlags.motionEnabled(scroll.context)) {
+                scroll.smoothScrollTo(x, 0)
+            } else {
+                scroll.scrollTo(x, 0)
+            }
             tabIndicatorInitialized = true
         }
-        binding.tabIndicator.post { applyIndicator(24) }
     }
 
     private var tabIndicatorInitialized = false
@@ -799,8 +1020,7 @@ class TransferFragment : Fragment(), GlassInsetAware {
 
         binding.btnMultiSelect.pressEffect()
         binding.btnMultiSelect.setOnClickListener {
-            // Fix 真机反馈: 长按已选中照片后再点「多选」，旧逻辑会直接退出多选并清空选中，
-            // 用户感知为「没有反馈」。新逻辑：已处于多选态时，有选中先清选中、保持多选；无选中才退出
+            // 有选中时先清空，空选中时退出多选，按钮文案与当前动作同步。
             if (!multiSelectMode) {
                 setMultiSelectMode(true)
             } else if (viewModel.selectedHandles.value.isNotEmpty()) {
@@ -974,20 +1194,26 @@ class TransferFragment : Fragment(), GlassInsetAware {
         } else {
             getString(R.string.tv_title_text_3)
         }
+        binding.btnMultiSelect.text = when {
+            !multiSelectMode -> getString(R.string.btn_multi_select_text)
+            viewModel.selectedHandles.value.isNotEmpty() -> getString(R.string.album_selection_clear)
+            else -> "取消"
+        }
+        updateTopBarLayout()
     }
 
     private fun setMultiSelectMode(enabled: Boolean) {
         multiSelectMode = enabled
         adapter.multiSelectMode = enabled
-        binding.btnMultiSelect.text = if (enabled) "取消" else "多选"
         renderSelectionTitle()
+        binding.bottomBar.visibility = if (enabled) View.VISIBLE else View.GONE
         if (!enabled) {
-            binding.bottomBar.visibility = View.GONE
             viewModel.clearSelection()
         } else {
             renderActionButtons()
         }
         adapter.notifyDataSetChanged()
+        binding.gridPhotos.post { if (_binding != null) applyDockSpace() }
     }
 
     private fun renderActionButtons() {
@@ -1049,6 +1275,7 @@ class TransferFragment : Fragment(), GlassInsetAware {
         }
 
         viewLifecycleOwner.lifecycleScope.launch {
+            var previousSource = viewModel.activeAlbum.value
             viewModel.activeAlbum.collect { source ->
                 renderAlbumTabs(source)
                 // F1：「已标记」进入即默认多选态（全选 → 批量下载的工作台）；
@@ -1057,9 +1284,10 @@ class TransferFragment : Fragment(), GlassInsetAware {
                     AlbumSource.MARKED -> if (!multiSelectMode) setMultiSelectMode(true)
                     else -> {
                         albumBeforeMarked = source
-                        if (multiSelectMode) setMultiSelectMode(false)
+                        if (multiSelectMode && source != previousSource) setMultiSelectMode(false)
                     }
                 }
+                previousSource = source
                 if (multiSelectMode) renderActionButtons()
                 // 排序入口仅常规两源可用：「已标记」固定按标记时间倒序（PRD F1）
                 binding.btnSort.visibility =
@@ -1075,6 +1303,7 @@ class TransferFragment : Fragment(), GlassInsetAware {
             viewModel.markedRecords.collect { records ->
                 binding.tabMarkedPhotos.text =
                     if (records.isEmpty()) "已标记" else "已标记 ${records.size}"
+                updateAlbumTabWidths()
             }
         }
 
@@ -1082,6 +1311,9 @@ class TransferFragment : Fragment(), GlassInsetAware {
         viewLifecycleOwner.lifecycleScope.launch {
             viewModel.sort.collect { sort ->
                 binding.btnSort.text = sort.shortLabel
+                binding.btnSort.contentDescription = getString(
+                    R.string.album_sort_description, sort.dimension.label, sort.direction.label
+                )
             }
         }
 
@@ -1091,6 +1323,7 @@ class TransferFragment : Fragment(), GlassInsetAware {
         viewLifecycleOwner.lifecycleScope.launch {
             launch {
                 viewModel.uiPhotos.collect { list ->
+                    dragSelect?.cancel()
                     // 需求 3：分页加载期间"最上方的照片固定在顶部"。
                     // 只在提交前就停在顶部、且没有在滚动时补一次 scrollToPosition(0)：
                     // 新页面里的更新照片插到前面后，视口仍钉在第 0 位，顶部始终是
@@ -1151,16 +1384,10 @@ class TransferFragment : Fragment(), GlassInsetAware {
             }
             launch {
                 // 勾选是交互反馈，滚动中（含拖动多选自动滚动）也不能延后
-                viewModel.selectedHandles.collect { selected ->
+                viewModel.selectedHandles.collect {
                     syncAdapter(deferWhileScrolling = false)
-                    binding.tvSelectedCount.text = "已选 ${selected.size} 项"
                     renderSelectionTitle()
-                    if (multiSelectMode) {
-                        binding.bottomBar.visibility = View.VISIBLE
-                        renderMarkButton()
-                    } else if (selected.isEmpty()) {
-                        binding.bottomBar.visibility = View.GONE
-                    }
+                    if (multiSelectMode) renderMarkButton()
                 }
             }
             launch {
@@ -1264,12 +1491,7 @@ class TransferFragment : Fragment(), GlassInsetAware {
         }
 
         // 连接成功后自动加载相册。
-        // 背景：MainActivity 的四个 Fragment 常驻，切 Tab 只走 hide/show，
-        // onViewCreated 里的 fetchPhotos() 全程只跑一次（通常在相机还没连上时），
-        // 此前没有任何机制在连接就绪后补一次加载。
-        // 这里只负责转发状态，真正的「上升沿只触发一次」判定在 ViewModel 内，
-        // 保证切 Tab 回来、配置重建等场景不会重复加载。
-        // 手动刷新入口（btnRefresh / 下拉刷新）保持原样不变。
+        // 首次拉取时相机可能还没连上。由 ViewModel 判断连接上升沿，重建视图时避免重复加载。
         viewLifecycleOwner.lifecycleScope.launch {
             viewModel.cameraReady.collect { ready ->
                 viewModel.onCameraReadyChanged(ready)
@@ -1312,10 +1534,14 @@ class TransferFragment : Fragment(), GlassInsetAware {
         queuePillHideJob = null
         binding.btnQueue.text = text
         binding.btnQueue.visibility = if (text != null) View.VISIBLE else View.GONE
+        binding.gridPhotos.post { if (_binding != null) applyDockSpace() }
         if (summary.allDone) {
             queuePillHideJob = viewLifecycleOwner.lifecycleScope.launch {
                 delay(QUEUE_DONE_LINGER_MS)
-                if (_binding != null) binding.btnQueue.visibility = View.GONE
+                if (_binding != null) {
+                    binding.btnQueue.visibility = View.GONE
+                    applyDockSpace()
+                }
             }
         }
     }
@@ -1435,35 +1661,45 @@ class TransferFragment : Fragment(), GlassInsetAware {
     private fun applyDockSpace() {
         if (_binding == null) return
         val space = (activity as? MainActivity)?.dockSpace() ?: 0
-        // 玻璃态：网格放开到屏幕底，照片要从标签行 + dock 两层玻璃底下穿过去，
-        // 所以底部内衬把标签行那一条也算进去；经典外观维持 v2.2「网格止于标签行之上」。
-        bleedGridUnderChrome(space > 0)
-        dockInsetGrid?.applyPadding(if (space > 0) space + albumChromeH else 0)
-        dockInsetTabs?.applyMargin(space)
+        val bleed = space > 0 && !compactHeight
+        bleedGridUnderChrome(bleed)
+        dockInsetGrid?.applyPadding(if (bleed) space + binding.albumFooter.height else 0)
+        dockInsetFooter?.applyMargin(space)
         DepthLift.apply(binding.root, requireContext())
     }
 
-    /** 分段标签行的占位高度（首次布局前 height=0，用 8+40+10dp 兜底） */
-    private val albumChromeH: Int
-        get() = binding.albumTabRow.height.takeIf { it > 0 } ?: dp(58)
-
     private fun bleedGridUnderChrome(bleed: Boolean) {
         val lp = binding.swipeRefresh.layoutParams as ConstraintLayout.LayoutParams
-        val anchoredToParent = lp.bottomToBottom == ConstraintLayout.LayoutParams.PARENT_ID
-        if (anchoredToParent == bleed) return
-        lp.bottomToBottom =
+        val bottomToBottom =
             if (bleed) ConstraintLayout.LayoutParams.PARENT_ID else ConstraintLayout.LayoutParams.UNSET
-        lp.bottomToTop =
-            if (bleed) ConstraintLayout.LayoutParams.UNSET else R.id.albumTabRow
+        val bottomToTop = if (bleed) ConstraintLayout.LayoutParams.UNSET else R.id.albumFooter
+        if (lp.bottomToBottom == bottomToBottom && lp.bottomToTop == bottomToTop) return
+        lp.bottomToBottom = bottomToBottom
+        lp.bottomToTop = bottomToTop
         binding.swipeRefresh.layoutParams = lp
     }
 
-    override fun onDockSpaceChanged(dockSpace: Int) = applyDockSpace()
+    override fun onDockSpaceChanged(dockSpace: Int) {
+        if (_binding == null) return
+        if (glassBackdrop !== (activity as? MainActivity)?.dockBackdrop) restyleGlass()
+        else applyDockSpace()
+    }
 
     override fun onDestroyView() {
+        dragSelect?.cancel()
+        dragSelect = null
+        gridScrollState = RecyclerView.SCROLL_STATE_IDLE
+        pendingDeferredSubmit = false
+        pendingThumbHandles.clear()
+        thumbFlushPosted = false
+        viewModel.setFastScrolling(false)
+        glassBackdrop?.setScrolling(false)
+        tabIndicatorInitialized = false
+        chipViews.clear()
+        chipNotDownloaded = null
         UiFlags.unobserve(this)
         dockInsetGrid = null
-        dockInsetTabs = null
+        dockInsetFooter = null
         glassBackdrop = null
         topBarFx = null
         stopSkeletonPulse()   // 视S2：脉冲动画持有 view 引用，必须先于 binding 置空取消
@@ -1472,16 +1708,19 @@ class TransferFragment : Fragment(), GlassInsetAware {
     }
 
     companion object {
+        private const val STATE_MULTI_SELECT = "album_multi_select"
+        private const val STATE_ALBUM_BEFORE_MARKED = "album_before_marked"
+
         /** 队列全部成功后「已完成 n/n」的停留时长 */
         private const val QUEUE_DONE_LINGER_MS = 3000L
 
         /** F1 大额保护阈值：全选超过该张数时批量下载前二次确认（PRD F1 AC-10） */
         private const val LARGE_SELECTION_WARNING = 200
 
-        /** 滚动停止后向前/向后额外预热的格子数（3 列网格，6 ≈ 两行） */
-        private const val PRELOAD_SPAN = 6
+        /** 滚动停止后向前/向后额外预热的行数 */
+        private const val PRELOAD_ROWS = 2
 
-        /** 尾部预取的一屏格子数（3 列 × 3 行）：接近列表尾部时提前拉好的下一屏 */
-        private const val PREFETCH_SPAN = 9
+        /** 尾部预取行数 */
+        private const val PREFETCH_ROWS = 3
     }
 }

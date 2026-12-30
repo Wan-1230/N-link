@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="album_cell_min">104dp</dimen>
+    <dimen name="album_cell_large">156dp</dimen>
+    <string name="album_filter_on">已开启</string>
+    <string name="album_filter_off">已关闭</string>
+    <string name="album_selection_clear">清空</string>
+    <string name="album_sort_description">排序，%1$s，%2$s</string>
+    <string name="album_photo_description">%1$s，%2$s</string>
+    <string name="album_photo_marked">已标记</string>
+    <string name="album_photo_downloaded">已下载</string>
+    <string name="album_photo_open">打开预览</string>
+    <string name="album_photo_select">选择照片</string>
+    <string name="album_photo_deselect">取消选择照片</string>
+    <string name="album_photo_start_selection">进入多选并选择照片</string>
+    <string name="album_group_description">%1$s，%2$d 张照片，%3$s</string>
+    <string name="album_group_partial">已选 %1$d 张</string>
+    <string name="album_preview_page">第 %1$d 张，共 %2$d 张</string>
+    <string name="album_preview_image">%1$s，照片预览</string>
+    <string name="album_preview_previous">上一张照片</string>
+    <string name="album_preview_next">下一张照片</string>
+    <string name="album_preview_toggle_controls">显示或隐藏预览操作</string>
+    <string name="album_preview_zoom_in">放大照片</string>
+    <string name="album_preview_zoom_reset">还原照片大小</string>
+    <string name="album_preview_info">拍摄信息</string>
+    <string name="album_preview_mark">标记照片</string>
+    <string name="album_preview_unmark">取消标记照片</string>
+    <string name="album_preview_download">下载原图，%1$s</string>
+    <string name="album_queue_remove">从队列移除 %1$s</string>
+</resources>

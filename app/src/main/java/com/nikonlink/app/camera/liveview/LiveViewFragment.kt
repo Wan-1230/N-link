@@ -12,14 +12,22 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityManager
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.core.view.AccessibilityDelegateCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.lifecycleScope
+import com.nikonlink.app.shared.ui.glass.GlassTokens
 import com.nikonlink.app.shared.ui.glass.NlGlass
 import com.nikonlink.app.shared.ui.glass.UiFlags
 import com.nikonlink.app.shared.ui.widget.ToolItemView
+import com.nikonlink.app.shared.ui.widget.TickRulerView
 import com.nikonlink.app.MainActivity
 import com.nikonlink.app.R
 import com.nikonlink.app.camera.gallery.export.LutStore
@@ -175,6 +183,7 @@ class LiveViewFragment : Fragment() {
         setupControls()
         setupShutter()
         setupTouchAndScale()
+        setupAccessibility()
         observeState()
         updateModeEntryState()
         applyWindowInsets()
@@ -182,8 +191,27 @@ class LiveViewFragment : Fragment() {
         // 状态卡的避让量随之失效 —— 长高一次就重算一次（横屏可用高只有 1080px，差 100 多 px
         // 就从"压在参数条上"变成"压在顶栏上"）。
         binding.bottomCluster.addOnLayoutChangeListener { _, _, top, _, _, _, oldTop, _, _ ->
-            if (top != oldTop) positionLvStateCard()
+            if (top != oldTop) {
+                positionLvStateCard()
+                updatePanelViewport()
+            }
         }
+        binding.root.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) {
+                applyClusterMetrics()
+                applyCompactWidthPolicy()
+                updatePanelViewport()
+                updateDecodeTargetSize()
+            }
+        }
+        binding.liveviewTopScroll.addOnLayoutChangeListener { _, _, _, _, bottom, _, _, _, oldBottom ->
+            if (bottom != oldBottom) {
+                ViewCompat.requestApplyInsets(binding.root)
+                positionLvStateCard()
+                updatePanelViewport()
+            }
+        }
+        applyClusterMetrics()
         applyCompactWidthPolicy()
         binding.viewGridOverlay.setImageSource(binding.ivLiveView)
         paramsViewModel.readAll()
@@ -401,17 +429,17 @@ class LiveViewFragment : Fragment() {
 
     /** 工具栏角标/置灰态统一刷新（ON 角标 = 功能开启，参考图 067 范式） */
     private fun updateToolStates() {
-        binding.toolGrid.setState(if (gridVisible) "ON" else null, gridVisible)
-        binding.toolLevel.setState(if (levelVisible) "ON" else null, levelVisible)
+        binding.toolGrid.setState(if (gridVisible) "ON" else null, gridVisible, toggle = true)
+        binding.toolLevel.setState(if (levelVisible) "ON" else null, levelVisible, toggle = true)
         binding.toolHistogram.setState(
-            if (settings.histogramEnabled) "ON" else null, settings.histogramEnabled
+            if (settings.histogramEnabled) "ON" else null, settings.histogramEnabled, toggle = true
         )
-        binding.toolPseudo.setState(if (toneOn) "ON" else null, toneOn)
-        binding.toolWaveform.setState(if (waveformOn) "ON" else null, waveformOn)
+        binding.toolPseudo.setState(if (toneOn) "ON" else null, toneOn, toggle = true)
+        binding.toolWaveform.setState(if (waveformOn) "ON" else null, waveformOn, toggle = true)
         // C1 三项：斑马纹/峰值/安全框。角标同样用 ON，与上面六个保持同一套读法
-        binding.toolZebra.setState(if (zebraOn) "ON" else null, zebraOn)
-        binding.toolPeaking.setState(if (peakingOn) "ON" else null, peakingOn)
-        binding.toolSafeArea.setState(if (safeAreaOn) "ON" else null, safeAreaOn)
+        binding.toolZebra.setState(if (zebraOn) "ON" else null, zebraOn, toggle = true)
+        binding.toolPeaking.setState(if (peakingOn) "ON" else null, peakingOn, toggle = true)
+        binding.toolSafeArea.setState(if (safeAreaOn) "ON" else null, safeAreaOn, toggle = true)
         binding.toolDisp.setState(null, controlsVisible)
     }
 
@@ -452,13 +480,47 @@ class LiveViewFragment : Fragment() {
      */
     private fun applyPanelMode(panelOpen: Boolean) {
         val show = if (panelOpen) View.GONE else View.VISIBLE
+        binding.liveviewControlRows.visibility = show
+        binding.liveviewControlsScroll.visibility = show
         binding.paramsBar.visibility = show
         binding.toolbarArea.visibility = show
+        binding.liveviewPanelScroll.visibility = if (panelOpen) View.VISIBLE else View.GONE
+        binding.liveviewClosePanel.visibility = if (panelOpen) View.VISIBLE else View.GONE
+        binding.liveviewPanelScroll.post {
+            if (_binding != null) updatePanelViewport()
+        }
         // 状态卡与参数面板同占画面中下部，同时可见必然叠住（截图实锤过），面板优先
         if (panelOpen) {
             binding.cardLvState.visibility = View.GONE
         } else {
             applyLvCard(viewModel.liveViewState.value)
+        }
+        resetAutoHide()
+    }
+
+    private fun updatePanelViewport() {
+        if (_binding == null || binding.root.height == 0) return
+        val width = binding.root.width - binding.bottomCluster.paddingLeft - binding.bottomCluster.paddingRight
+        if (width <= 0) return
+        val widthSpec = View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY)
+        val heightSpec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        val panelOpen = panels.isAnyOpen()
+        val content = if (panelOpen) binding.panelHost else binding.liveviewControlRows
+        val viewport = if (panelOpen) binding.liveviewPanelScroll else binding.liveviewControlsScroll
+        content.measure(widthSpec, heightSpec)
+        binding.shutterRow.measure(widthSpec, heightSpec)
+        if (panelOpen) binding.liveviewClosePanel.measure(widthSpec, heightSpec)
+        val closeHeight = if (panelOpen) binding.liveviewClosePanel.measuredHeight else 0
+        val available = (binding.root.height - binding.liveviewTopScroll.height -
+            binding.shutterRow.measuredHeight - closeHeight - binding.bottomCluster.paddingTop -
+            binding.bottomCluster.paddingBottom - dp(48f).toInt()).coerceAtLeast(
+            resources.getDimensionPixelSize(R.dimen.touch_target_min)
+        )
+        val height = minOf(content.measuredHeight, available)
+        if (viewport.layoutParams.height != height) {
+            viewport.layoutParams = viewport.layoutParams.apply {
+                this.height = height
+            }
         }
     }
 
@@ -470,18 +532,25 @@ class LiveViewFragment : Fragment() {
      * 与 DISP 手动纯净模式共用 controlsVisible 状态，逻辑互不打架。
      */
     private val autoHideControls = Runnable {
-        if (_binding != null && isLandscape() && controlsVisible) toggleControls()
+        if (_binding != null && shouldAutoHide()) toggleControls()
     }
 
     private fun isLandscape(): Boolean =
         resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
+    private fun usesLargeText(): Boolean = GlassTokens.largeFont(requireContext())
+
+    private fun shouldAutoHide(): Boolean {
+        val accessibility = requireContext().getSystemService(AccessibilityManager::class.java)
+        return isLandscape() && controlsVisible && !panels.isAnyOpen() &&
+            !usesLargeText() && accessibility?.isEnabled != true &&
+            viewModel.liveViewState.value == LiveViewState.RUNNING
+    }
+
     private fun resetAutoHide() {
         if (_binding == null) return
         binding.root.removeCallbacks(autoHideControls)
-        if (isLandscape() && controlsVisible
-            && viewModel.liveViewState.value == LiveViewState.RUNNING
-        ) {
+        if (shouldAutoHide()) {
             binding.root.postDelayed(autoHideControls, AUTO_HIDE_DELAY_MS)
         }
     }
@@ -510,63 +579,66 @@ class LiveViewFragment : Fragment() {
             val end = max(cutout.right, bars.right)
 
             binding.topBar.setPadding(
-                hPad + start,
-                top + safeGap,
-                hPad + end,
+                hPad,
+                safeGap,
+                hPad,
                 binding.topBar.paddingBottom
             )
+            binding.liveviewTopScroll.setPadding(start, top, end, 0)
             // 悬浮卡要再往下让开顶栏自身的高度，否则会压在模式芯片上
             binding.infoCards.setPadding(
                 hPad,
-                top + dp(CARD_STACK_TOP_DP).toInt(),
+                max(binding.liveviewTopScroll.height, top + dp(CARD_STACK_TOP_DP).toInt()),
                 hPad + end,
                 binding.infoCards.paddingBottom
             )
+            val horizontalInsetsChanged = binding.bottomCluster.paddingLeft != start ||
+                binding.bottomCluster.paddingRight != end
             binding.bottomCluster.setPadding(
                 start,
                 binding.bottomCluster.paddingTop,
                 end,
                 bottom + safeGap
             )
+            if (horizontalInsetsChanged) {
+                applyClusterMetrics()
+                applyCompactWidthPolicy()
+            }
+            updatePanelViewport()
             insets
         }
         ViewCompat.requestApplyInsets(root)
     }
 
-    /**
-     * 窄屏隐藏帧率/延迟读数，避免顶栏横向挤出屏幕。
-     * 它是连接质量反馈而不是拍照必需信息，让位是合理的降级。
-     *
-     * 阈值取 400dp 而不是 360dp：顶栏六项在 1216px/525dpi（=370dp）的真机上实测
-     * 排到 1421px，`btnOverlays`（「显示辅助」面板的唯一入口）整条被推到屏幕外、
-     * 无法点击，`tvLvState` 也被裁掉一半 —— 360dp 这道槛正好放过了这类
-     * "宽度够不上溢出、却又装不下六项" 的机型。
-     */
+    /** 帧率/延迟读数只在宽屏竖向且常规字号时常显，给核心操作保留空间。 */
     private fun applyCompactWidthPolicy() {
-        val widthDp = resources.configuration.screenWidthDp
+        val widthDp = if (binding.root.width > 0) {
+            (binding.root.width - binding.bottomCluster.paddingLeft - binding.bottomCluster.paddingRight) /
+                resources.displayMetrics.density
+        } else {
+            resources.configuration.screenWidthDp.toFloat()
+        }
         // 横屏空间全留给画面，帧率读数一律不显示；竖屏再按宽度决定
-        val show = !isLandscape() && widthDp >= 400
+        val show = !isLandscape() && widthDp >= 600 && !usesLargeText()
         binding.tvPerformance.visibility = if (show) View.VISIBLE else View.GONE
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        if (_binding == null) return
         // 页内「旋屏」按钮只改 requestedOrientation：LiveViewActivity 声明了 configChanges，
         // 视图不重建（重建要重走取流宿主的 attach/detach，最后一个宿主离开即停流 —— 黑屏风险，
         // 且停流/重连属于协议交互，本轮明确不动）。代价是资源已经换到横屏档，
         // 控件里却还是竖屏算好的像素，所以这里按新档把底簇尺寸重贴一遍。
         applyClusterMetrics()
         applyCompactWidthPolicy()
+        updatePanelViewport()
+        ViewCompat.requestApplyInsets(binding.root)
+        resetAutoHide()
         positionLvStateCard()
     }
 
-    /**
-     * 底簇三行（参数条 / 工具行 / 快门行）按当前配置档重贴尺寸。
-     *
-     * 竖屏取 `values/dimens.xml`（与改造前的硬编码逐位相同），横屏取
-     * `values-land/dimens.xml`（三行合计约 224dp → 170dp）。
-     * 只改度量：不动可见性、不动点击与状态、不碰会话。
-     */
+    /** 按窗口可用宽度、当前字号与横竖屏资源重贴控制簇尺寸。 */
     private fun applyClusterMetrics() {
         if (_binding == null) return
 
@@ -589,7 +661,55 @@ class LiveViewFragment : Fragment() {
         for (i in 0 until binding.toolbarArea.childCount) {
             val tool = binding.toolbarArea.getChildAt(i)
             (tool as? ToolItemView)?.applyMetrics()
-            tool.layoutParams = tool.layoutParams.apply { height = toolH }
+            tool.minimumHeight = toolH
+            tool.layoutParams = tool.layoutParams.apply { height = ViewGroup.LayoutParams.WRAP_CONTENT }
+        }
+        listOf(
+            binding.toolGrid, binding.toolLevel, binding.toolHistogram, binding.toolPseudo,
+            binding.toolWaveform, binding.toolDisp, binding.toolZebra, binding.toolPeaking, binding.toolSafeArea
+        ).forEach { it.applyMetrics() }
+
+        val fontScale = resources.configuration.fontScale.coerceAtLeast(1f)
+        val availableWidth = (binding.root.width - binding.bottomCluster.paddingLeft -
+            binding.bottomCluster.paddingRight).takeIf { it > 0 }
+            ?: dp(resources.configuration.screenWidthDp.toFloat()).toInt()
+        val paramWidth = dp(88f * fontScale).toInt() * binding.paramsBar.childCount
+        val toolWidth = dp(72f * fontScale).toInt() * binding.toolbarArea.childCount
+        val combined = isLandscape() && availableWidth >= paramWidth + toolWidth
+        binding.liveviewControlRows.orientation = if (combined) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        listOf(binding.liveviewParamsScroll to paramWidth, binding.liveviewToolsScroll to toolWidth)
+            .forEach { (viewport, contentWidth) ->
+                viewport.layoutParams = LinearLayout.LayoutParams(
+                    if (combined) 0 else ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    if (combined) contentWidth.toFloat() else 0f
+                )
+            }
+        binding.paramsBar.layoutParams = binding.paramsBar.layoutParams.apply {
+            width = if (combined) paramWidth else maxOf(availableWidth, paramWidth)
+        }
+        binding.toolbarArea.layoutParams = binding.toolbarArea.layoutParams.apply {
+            width = if (combined) toolWidth else maxOf(availableWidth, toolWidth)
+        }
+        for (i in 0 until binding.toolbarArea.childCount) {
+            binding.toolbarArea.getChildAt(i).layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            )
+        }
+        listOf(binding.tvModeTag, binding.btnAfMode, binding.tvLvState, binding.btnStateAction,
+            binding.liveviewClosePanel, binding.tvShutterCur, binding.tvApertureCur,
+            binding.tvIsoCur, binding.tvWbCur).forEach {
+            it.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, resources.getDimension(R.dimen.liveview_control_text))
+        }
+        listOf(binding.tvShutterValue, binding.tvApertureValue, binding.tvIsoValue,
+            binding.tvEvValue, binding.tvWbValue).forEach {
+            it.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, resources.getDimension(R.dimen.liveview_value_text))
+        }
+        listOf(binding.viewHistogram, binding.viewWaveform).forEach { graph ->
+            graph.layoutParams = graph.layoutParams.apply {
+                width = d(R.dimen.liveview_graph_width)
+                height = d(R.dimen.liveview_graph_height)
+            }
         }
 
         binding.shutterRow.setPadding(
@@ -598,15 +718,30 @@ class LiveViewFragment : Fragment() {
             binding.shutterRow.paddingRight,
             d(R.dimen.lv_shutter_row_pad_bottom)
         )
-        val shutter = d(R.dimen.lv_shutter)
+        val shutter = maxOf(d(R.dimen.lv_shutter), d(R.dimen.touch_target_primary), d(R.dimen.liveview_shutter_size))
         binding.btnShutter.layoutParams = binding.btnShutter.layoutParams.apply {
             width = shutter
             height = shutter
         }
-        val inner = d(R.dimen.lv_shutter_inner)
+        val inner = maxOf(d(R.dimen.lv_shutter_inner), d(R.dimen.liveview_shutter_inner_size))
         binding.shutterInner.layoutParams = binding.shutterInner.layoutParams.apply {
             width = inner
             height = inner
+        }
+        listOf(binding.segAf, binding.segMetering).forEach { segment ->
+            for (i in 0 until segment.childCount) {
+                val item = segment.getChildAt(i)
+                item.minimumHeight = d(R.dimen.touch_target_min)
+                item.isFocusable = true
+                ViewCompat.setAccessibilityDelegate(item, object : AccessibilityDelegateCompat() {
+                    override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfoCompat) {
+                        super.onInitializeAccessibilityNodeInfo(host, info)
+                        info.className = Button::class.java.name
+                        info.isCheckable = true
+                        info.isChecked = host.background != null
+                    }
+                })
+            }
         }
     }
 
@@ -614,7 +749,14 @@ class LiveViewFragment : Fragment() {
 
     @SuppressLint("ClickableViewAccessibility")
     private fun setupShutter() {
+        binding.btnShutter.setOnClickListener { v ->
+            shootingViewModel.capture()
+            ShutterFeedback.release(v) {
+                if (_binding != null) flashScreen()
+            }
+        }
         binding.btnShutter.setOnTouchListener { v, event ->
+            if (!v.isEnabled) return@setOnTouchListener false
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     ShutterFeedback.onPressDown(v)
@@ -626,9 +768,10 @@ class LiveViewFragment : Fragment() {
                     // 分段反馈只推迟**白闪**：闪是「已经拍到了」的视觉确认，
                     // 放在回弹落定之后才构成第三个独立可感知的确认点。
                     // 顺序错了就退化成「按下→同时弹+闪」两段，分段的意义就没了。
-                    shootingViewModel.capture()
-                    ShutterFeedback.release(v) {
-                        if (_binding != null) flashScreen()
+                    if (event.x >= 0 && event.x < v.width && event.y >= 0 && event.y < v.height) {
+                        v.performClick()
+                    } else {
+                        ShutterFeedback.reset(v)
                     }
                     true
                 }
@@ -640,6 +783,144 @@ class LiveViewFragment : Fragment() {
                 else -> false
             }
         }
+    }
+
+    private fun setupAccessibility() {
+        val buttons = listOf(
+            binding.btnClose, binding.btnAlbum, binding.btnRotate, binding.btnOverlays,
+            binding.tvModeTag, binding.btnAfMode, binding.tvLvState, binding.btnStateAction,
+            binding.btnShutter, binding.liveviewClosePanel, binding.rowLvToggle,
+            binding.rowZoomIn, binding.rowZoomOut, binding.rowZoomReset
+        )
+        buttons.forEach { button ->
+            button.isFocusable = true
+            ViewCompat.setAccessibilityDelegate(button, object : AccessibilityDelegateCompat() {
+                override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfoCompat) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    info.className = Button::class.java.name
+                }
+            })
+        }
+        listOf(binding.rowLvToggle, binding.rowZoomIn, binding.rowZoomOut, binding.rowZoomReset)
+            .forEach { ViewCompat.setScreenReaderFocusable(it, true) }
+        binding.liveviewClosePanel.setOnClickListener {
+            panels.closeAll()
+            binding.btnOverlays.requestFocus()
+        }
+        listOf(
+            Triple(binding.cellShutter, binding.tvShutterValue, R.string.liveview_shutter_speed),
+            Triple(binding.cellAperture, binding.tvApertureValue, R.string.liveview_aperture),
+            Triple(binding.cellIso, binding.tvIsoValue, R.string.liveview_iso),
+            Triple(binding.cellEv, binding.tvEvValue, R.string.liveview_ev),
+            Triple(binding.cellWb, binding.tvWbValue, R.string.liveview_wb)
+        ).forEach { (cell, value, label) ->
+            for (i in 0 until cell.childCount) {
+                cell.getChildAt(i).importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            ViewCompat.setAccessibilityDelegate(cell, object : AccessibilityDelegateCompat() {
+                override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfoCompat) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    info.className = Button::class.java.name
+                    info.contentDescription = getString(R.string.liveview_button_value, getString(label), value.text)
+                }
+            })
+        }
+        ViewCompat.setAccessibilityLiveRegion(binding.tvLvState, View.ACCESSIBILITY_LIVE_REGION_POLITE)
+        ViewCompat.setAccessibilityPaneTitle(binding.liveviewPanelScroll, getString(R.string.liveview_panel_title))
+        binding.ivLiveView.contentDescription = getString(R.string.liveview_preview_action)
+        binding.ivLiveView.isFocusable = true
+        binding.ivLiveView.setOnClickListener {
+            if (panels.isAnyOpen()) panels.closeAll() else showControls()
+        }
+        ViewCompat.addAccessibilityAction(binding.ivLiveView, getString(R.string.liveview_show_controls)) { _, _ ->
+            showControls()
+            true
+        }
+        ViewCompat.addAccessibilityAction(binding.ivLiveView, getString(R.string.liveview_focus_center)) { _, _ ->
+            val rect = FocusTapMapper.displayedImageRect(binding.ivLiveView)
+            if (rect != null) handleFocusTap(rect.centerX(), rect.centerY())
+            rect != null
+        }
+        setupRulerAccessibility(binding.rulerShutter, binding.tvShutterCur, R.string.liveview_shutter_speed) {
+            paramsViewModel.commonShutterSpeeds.map { paramsViewModel.formatShutter(it) }
+        }
+        setupRulerAccessibility(binding.rulerAperture, binding.tvApertureCur, R.string.liveview_aperture) {
+            paramsViewModel.apertureOptions.value.map { paramsViewModel.formatAperture(it) }
+        }
+        setupRulerAccessibility(binding.rulerIso, binding.tvIsoCur, R.string.liveview_iso) {
+            paramsViewModel.commonIsoValues.map { it.toString() }
+        }
+        setupRulerAccessibility(binding.rulerWb, binding.tvWbCur, R.string.liveview_wb) {
+            paramsViewModel.whiteBalancePresets.map { it.second }
+        }
+        binding.dialFocus.isFocusable = true
+        ViewCompat.setAccessibilityDelegate(binding.dialFocus, object : AccessibilityDelegateCompat() {
+            override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfoCompat) {
+                super.onInitializeAccessibilityNodeInfo(host, info)
+                info.contentDescription = getString(R.string.liveview_manual_focus)
+                info.isEnabled = binding.dialFocus.driveEnabled
+                if (info.isEnabled) {
+                    info.addAction(AccessibilityNodeInfoCompat.AccessibilityActionCompat(
+                        AccessibilityNodeInfoCompat.ACTION_SCROLL_BACKWARD, getString(R.string.liveview_focus_near)
+                    ))
+                    info.addAction(AccessibilityNodeInfoCompat.AccessibilityActionCompat(
+                        AccessibilityNodeInfoCompat.ACTION_SCROLL_FORWARD, getString(R.string.liveview_focus_far)
+                    ))
+                }
+            }
+
+            override fun performAccessibilityAction(host: View, action: Int, args: Bundle?): Boolean {
+                val direction = when (action) {
+                    AccessibilityNodeInfoCompat.ACTION_SCROLL_BACKWARD -> -1
+                    AccessibilityNodeInfoCompat.ACTION_SCROLL_FORWARD -> 1
+                    else -> return super.performAccessibilityAction(host, action, args)
+                }
+                if (!binding.dialFocus.driveEnabled) return false
+                val drive = binding.dialFocus.onDrive ?: return false
+                drive(direction, 1)
+                return true
+            }
+        })
+    }
+
+    private fun setupRulerAccessibility(
+        ruler: TickRulerView, currentValue: TextView, label: Int, options: () -> List<String>
+    ) {
+        ruler.isFocusable = true
+        currentValue.isFocusable = true
+        currentValue.minimumHeight = resources.getDimensionPixelSize(R.dimen.touch_target_min)
+        currentValue.minimumWidth = resources.getDimensionPixelSize(R.dimen.touch_target_primary)
+        currentValue.gravity = android.view.Gravity.CENTER
+        currentValue.setPadding(dp(8f).toInt(), currentValue.paddingTop, dp(8f).toInt(), currentValue.paddingBottom)
+        currentValue.setBackgroundResource(R.drawable.bg_lv_chip)
+        val delegate = object : AccessibilityDelegateCompat() {
+            override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfoCompat) {
+                super.onInitializeAccessibilityNodeInfo(host, info)
+                info.className = Button::class.java.name
+                info.contentDescription = getString(R.string.liveview_button_value, getString(label), currentValue.text)
+            }
+        }
+        ViewCompat.setAccessibilityDelegate(ruler, delegate)
+        ViewCompat.setAccessibilityDelegate(currentValue, delegate)
+        val selectValue = View.OnClickListener {
+            val labels = options()
+            if (labels.isNotEmpty()) {
+                NlGlass.dialog(requireContext())
+                    .setTitle(label)
+                    .setSingleChoiceItems(labels.toTypedArray(), ruler.selectedIndex()) { dialog, index ->
+                        if (options() == labels) {
+                            ruler.onSelected?.invoke(index)
+                        } else {
+                            NlFeedback.show(requireContext(), getString(R.string.liveview_choices_changed))
+                        }
+                        dialog.dismiss()
+                    }
+                    .setNegativeButton(R.string.liveview_cancel, null)
+                    .show()
+            }
+        }
+        ruler.setOnClickListener(selectValue)
+        currentValue.setOnClickListener(selectValue)
     }
 
     private fun flashScreen() {
@@ -756,7 +1037,7 @@ class LiveViewFragment : Fragment() {
         if (controlsVisible) {
             controlsVisible = false
             panels.closeAll()
-            fadeOut(binding.topBar, binding.bottomCluster, binding.cardLvState)
+            fadeOut(binding.liveviewTopScroll, binding.bottomCluster, binding.cardLvState)
             fadeOut(binding.cardHistogram, binding.cardWaveform)
             binding.viewGridOverlay.visibility = View.GONE
             hideFocusIndicator()
@@ -768,7 +1049,7 @@ class LiveViewFragment : Fragment() {
 
     private fun showControls() {
         controlsVisible = true
-        fadeIn(binding.topBar, binding.bottomCluster)
+        fadeIn(binding.liveviewTopScroll, binding.bottomCluster)
         syncOverlayVisibility()
         applyHistogramToggle(settings.histogramEnabled)
         applyWaveformToggle(settings.waveformEnabled)
@@ -1007,10 +1288,18 @@ class LiveViewFragment : Fragment() {
                 }
                 binding.tvLvState.text = capsuleText
                 binding.tvLvState.setBackgroundResource(capsuleBg)
+                binding.tvLvState.isEnabled = state != LiveViewState.STARTING
+                binding.tvLvState.contentDescription = getString(when (state) {
+                    LiveViewState.RUNNING -> R.string.liveview_stop
+                    LiveViewState.STARTING -> R.string.liveview_starting
+                    LiveViewState.ERROR -> R.string.liveview_retry
+                    LiveViewState.STOPPED -> R.string.liveview_start
+                })
                 applyLvCard(state)
                 panels.onLiveViewState(state)
                 // 监看启停同步模式入口可用性（未监看时置灰）
                 updateModeEntryState()
+                resetAutoHide()
             }
         }
 
@@ -1149,6 +1438,9 @@ class LiveViewFragment : Fragment() {
             paramsViewModel.focusMode.collect { param ->
                 val compact = compactFocus(param.currentValue)
                 binding.btnAfMode.text = compact
+                binding.btnAfMode.contentDescription = getString(
+                    R.string.liveview_button_value, getString(R.string.liveview_focus_mode), param.currentValue
+                )
                 // 焦点工具角标：自动系 = A，手动 = M（参考图角标范式）
                 binding.toolFocus.setState(if (compact == "MF") "M" else "A", true)
             }
@@ -1219,13 +1511,23 @@ class LiveViewFragment : Fragment() {
         if (_binding == null) return
         val card = binding.cardLvState
         card.post {
-            if (_binding == null || card.height == 0 || binding.root.height == 0) return@post
-            val bandTop = binding.topBar.bottom
+            if (_binding == null || binding.root.height == 0) return@post
+            val bandTop = binding.liveviewTopScroll.bottom
             val bandBottom = binding.root.height - binding.bottomCluster.height
-            if (bandBottom <= bandTop) return@post
-            // 卡片在 FrameLayout 里的静止位置是整屏居中，translationY 相对它计算
-            val restingTop = (binding.root.height - card.height) / 2f
-            card.translationY = (bandTop + bandBottom) / 2f - card.height / 2f - restingTop
+            val margins = card.layoutParams as ViewGroup.MarginLayoutParams
+            val contentWidth = (binding.root.width - margins.leftMargin - margins.rightMargin -
+                card.paddingLeft - card.paddingRight).coerceAtLeast(1)
+            card.getChildAt(0).measure(
+                View.MeasureSpec.makeMeasureSpec(contentWidth, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+            )
+            val naturalHeight = card.getChildAt(0).measuredHeight + card.paddingTop + card.paddingBottom
+            val height = minOf(naturalHeight, (bandBottom - bandTop).coerceAtLeast(0))
+            if (card.layoutParams.height != height) {
+                card.layoutParams = card.layoutParams.apply { this.height = height }
+            }
+            // The scrollable card stays within the space between the two control groups.
+            card.translationY = (bandTop + bandBottom - binding.root.height) / 2f
         }
     }
 

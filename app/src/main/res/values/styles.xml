@@ -96,7 +96,8 @@
 
     <style name="NlTopBar">
         <item name="android:layout_width">match_parent</item>
-        <item name="android:layout_height">56dp</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:minHeight">@dimen/touch_target_primary</item>
         <item name="android:gravity">center_vertical</item>
         <item name="android:orientation">horizontal</item>
         <item name="android:paddingHorizontal">@dimen/page_margin</item>
@@ -106,6 +107,16 @@
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">@dimen/divider_height</item>
         <item name="android:background">@color/divider</item>
+    </style>
+
+    <!-- 与左侧标签平分剩余宽度。长路径、镜头型号或版本号可以换行。 -->
+    <style name="NlRowValue">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:layout_marginStart">@dimen/space_8</item>
+        <item name="android:paddingVertical">@dimen/space_8</item>
+        <item name="android:gravity">end</item>
     </style>
 
     <!-- 内容卡片：1px 极细灰边框，无阴影，12px 圆角 -->

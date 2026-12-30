@@ -249,6 +249,7 @@ class SettingsFragment : Fragment(), GlassInsetAware {
     }
 
     private fun restoreState() {
+        binding.switchSeniorMode.isChecked = UiFlags.seniorMode(requireContext())
         binding.switchAutoDownload.isChecked = settings.autoDownload
         binding.switchWifi5G.isChecked = settings.preferWifi5GHz
         // 后台运行开关按系统真实豁免状态回显（不是另存一份偏好）：用户可能在
@@ -258,7 +259,7 @@ class SettingsFragment : Fragment(), GlassInsetAware {
         binding.switchConn22.isChecked = connFlags.masterEnabled()
         // v2.3 玻璃回退总闸 + 可访问性开关（PRD §9.4）
         binding.switchGlass.isChecked = UiFlags.glassEnabled(requireContext())
-        binding.switchReduceTransparency.isChecked = UiFlags.reduceTransparency(requireContext())
+        binding.switchReduceTransparency.isChecked = UiFlags.prefersReducedTransparency(requireContext())
         binding.switchMarkAutoDownload.isChecked = settings.markAutoDownload
         binding.switchShareKeepGps.isChecked = settings.shareKeepGps
         setCameraLocationSwitch(settings.cameraLocationEnabled)
@@ -301,6 +302,12 @@ class SettingsFragment : Fragment(), GlassInsetAware {
     }
 
     private fun setupRows() {
+        binding.switchSeniorMode.setOnCheckedChangeListener { _, checked ->
+            val host = requireActivity()
+            UiFlags.set(host, UiFlags.SENIOR_MODE, checked)
+            host.recreate()
+        }
+
         // 传输设置
         binding.rowQuality.pressEffect()
         binding.rowQuality.setOnClickListener {

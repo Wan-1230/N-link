@@ -15,6 +15,7 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import com.nikonlink.app.R
+import com.nikonlink.app.shared.ui.glass.GlassTokens
 import com.nikonlink.app.shared.ui.glass.NlGlass
 import com.nikonlink.app.shared.ui.pressEffect
 import kotlinx.coroutines.flow.combine
@@ -36,6 +37,12 @@ internal class TransferQueueSheet(
     ).toInt()
 
     private fun captionPx(): Float = context.resources.getDimensionPixelSize(R.dimen.font_caption).toFloat()
+
+    private val touchTarget: Int
+        get() = context.resources.getDimensionPixelSize(
+            if (GlassTokens.largeFont(context)) R.dimen.touch_target_primary
+            else R.dimen.touch_target_min
+        )
 
     fun show() {
         val sheet = NlGlass.sheet(context)
@@ -97,7 +104,7 @@ internal class TransferQueueSheet(
         container.addView(empty)
 
         val maxListH = (context.resources.displayMetrics.heightPixels * 0.5f).toInt()
-        val rowH = dp(52)
+        val rowH = maxOf(touchTarget, (captionPx() * 4).toInt() + dp(16))
 
         val job = owner.lifecycleScope.launch {
             combine(viewModel.queue, viewModel.transferState) { q, s -> q to s }.collect { (q, state) ->
@@ -143,7 +150,9 @@ internal class TransferQueueSheet(
         TextView(context).apply {
             text = label
             gravity = Gravity.CENTER
-            minHeight = dp(36)
+            minHeight = touchTarget
+            minWidth = touchTarget
+            isFocusable = true
             setBackgroundResource(R.drawable.bg_chip)
             setPadding(dp(14), dp(8), dp(14), dp(8))
             setTextColor(context.getColor(R.color.text_primary))
@@ -170,8 +179,9 @@ internal class TransferQueueSheet(
             val root = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                minimumHeight = dp(52)
-                layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52))
+                minimumHeight = touchTarget
+                setPadding(0, dp(4), 0, dp(4))
+                layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             }
             val texts = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
@@ -184,9 +194,9 @@ internal class TransferQueueSheet(
                 ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
             }
             val status = TextView(context).apply {
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                setTextSize(TypedValue.COMPLEX_UNIT_PX, captionPx())
                 setTextColor(context.getColor(R.color.text_secondary))
-                maxLines = 1
+                maxLines = 2
                 ellipsize = android.text.TextUtils.TruncateAt.END
             }
             texts.addView(name)
@@ -194,8 +204,9 @@ internal class TransferQueueSheet(
             val remove = TextView(context).apply {
                 text = "移除"
                 gravity = Gravity.CENTER
-                minWidth = dp(48)
-                minHeight = dp(48)
+                minWidth = touchTarget
+                minHeight = touchTarget
+                isFocusable = true
                 setTextSize(TypedValue.COMPLEX_UNIT_PX, captionPx())
                 setTextColor(context.getColor(R.color.text_secondary))
                 contentDescription = "从队列移除"
@@ -208,6 +219,7 @@ internal class TransferQueueSheet(
         override fun onBindViewHolder(holder: Holder, position: Int) {
             val task = getItem(position)
             holder.name.text = task.file.fileName
+            holder.remove.contentDescription = context.getString(R.string.album_queue_remove, task.file.fileName)
             holder.status.text = when (task.status) {
                 TransferTaskStatus.PENDING -> "排队中"
                 TransferTaskStatus.DOWNLOADING -> "下载中"

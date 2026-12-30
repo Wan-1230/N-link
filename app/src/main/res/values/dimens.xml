@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- 全局边距规范：页面左右 24dp，模块间距 16-24dp，组内间距 8-12dp -->
 <resources>
+    <dimen name="touch_target_min">48dp</dimen>
+    <dimen name="touch_target_primary">56dp</dimen>
+    <dimen name="reading_column_width">760dp</dimen>
+    <dimen name="nav_rail_width">96dp</dimen>
     <dimen name="page_margin">24dp</dimen>
     <dimen name="module_gap_large">24dp</dimen>
     <dimen name="module_gap">16dp</dimen>

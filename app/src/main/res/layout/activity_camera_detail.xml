@@ -8,9 +8,10 @@
     android:background="@color/background"
     android:fillViewport="true">
 
-    <LinearLayout
+    <com.nikonlink.app.shared.ui.widget.ReadingColumn
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:layout_gravity="center_horizontal"
         android:orientation="vertical"
         android:paddingHorizontal="@dimen/page_margin"
         android:paddingTop="@dimen/space_16"
@@ -24,8 +25,8 @@
 
             <ImageView
                 android:id="@+id/btnBack"
-                android:layout_width="44dp"
-                android:layout_height="44dp"
+                android:layout_width="@dimen/touch_target_min"
+                android:layout_height="@dimen/touch_target_min"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="返回"
                 android:padding="10dp"
@@ -44,8 +45,8 @@
 
             <ImageView
                 android:id="@+id/btnRefresh"
-                android:layout_width="44dp"
-                android:layout_height="44dp"
+                android:layout_width="@dimen/touch_target_min"
+                android:layout_height="@dimen/touch_target_min"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="刷新相机信息"
                 android:padding="11dp"
@@ -77,7 +78,7 @@
                 android:id="@+id/tvStatus"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
+                android:layout_marginTop="@dimen/space_4"
                 android:text="未连接"
                 android:textColor="@color/text_secondary"
                 android:textSize="@dimen/font_caption" />
@@ -101,7 +102,8 @@
 
             <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="44dp"
+                android:layout_height="wrap_content"
+                android:minHeight="44dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
@@ -115,10 +117,7 @@
 
                 <TextView
                     android:id="@+id/tvModel"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:ellipsize="end"
-                    android:maxLines="1"
+                    style="@style/NlRowValue"
                     android:text="—"
                     android:textColor="@color/text_primary"
                     android:textSize="@dimen/font_caption" />
@@ -131,7 +130,8 @@
 
             <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="44dp"
+                android:layout_height="wrap_content"
+                android:minHeight="44dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
@@ -145,8 +145,7 @@
 
                 <TextView
                     android:id="@+id/tvFirmware"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
+                    style="@style/NlRowValue"
                     android:text="—"
                     android:textColor="@color/text_primary"
                     android:textSize="@dimen/font_caption" />
@@ -159,7 +158,8 @@
 
             <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="44dp"
+                android:layout_height="wrap_content"
+                android:minHeight="44dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
@@ -173,8 +173,7 @@
 
                 <TextView
                     android:id="@+id/tvSerial"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
+                    style="@style/NlRowValue"
                     android:text="—"
                     android:textColor="@color/text_primary"
                     android:textSize="@dimen/font_caption" />
@@ -187,7 +186,8 @@
 
             <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="44dp"
+                android:layout_height="wrap_content"
+                android:minHeight="44dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
@@ -201,11 +201,7 @@
 
                 <TextView
                     android:id="@+id/tvLens"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:ellipsize="end"
-                    android:maxLines="1"
-                    android:maxWidth="220dp"
+                    style="@style/NlRowValue"
                     android:text="—"
                     android:textColor="@color/text_primary"
                     android:textSize="@dimen/font_caption" />
@@ -218,7 +214,8 @@
 
             <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="44dp"
+                android:layout_height="wrap_content"
+                android:minHeight="44dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
@@ -232,8 +229,7 @@
 
                 <TextView
                     android:id="@+id/tvShutter"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
+                    style="@style/NlRowValue"
                     android:text="—"
                     android:textColor="@color/text_primary"
                     android:textSize="@dimen/font_caption" />
@@ -246,7 +242,8 @@
 
             <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="44dp"
+                android:layout_height="wrap_content"
+                android:minHeight="44dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
@@ -260,8 +257,7 @@
 
                 <TextView
                     android:id="@+id/tvBattery"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
+                    style="@style/NlRowValue"
                     android:text="—"
                     android:textColor="@color/text_primary"
                     android:textSize="@dimen/font_caption" />
@@ -274,7 +270,8 @@
 
             <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="44dp"
+                android:layout_height="wrap_content"
+                android:minHeight="44dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
@@ -288,8 +285,7 @@
 
                 <TextView
                     android:id="@+id/tvStorage"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
+                    style="@style/NlRowValue"
                     android:text="—"
                     android:textColor="@color/text_primary"
                     android:textSize="@dimen/font_caption" />
@@ -314,7 +310,8 @@
 
             <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="44dp"
+                android:layout_height="wrap_content"
+                android:minHeight="44dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
@@ -328,8 +325,7 @@
 
                 <TextView
                     android:id="@+id/tvTransport"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
+                    style="@style/NlRowValue"
                     android:text="—"
                     android:textColor="@color/text_primary"
                     android:textSize="@dimen/font_caption" />
@@ -342,7 +338,8 @@
 
             <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="44dp"
+                android:layout_height="wrap_content"
+                android:minHeight="44dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
@@ -356,8 +353,7 @@
 
                 <TextView
                     android:id="@+id/tvFrequency"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
+                    style="@style/NlRowValue"
                     android:text="—"
                     android:textColor="@color/text_primary"
                     android:textSize="@dimen/font_caption" />
@@ -370,7 +366,8 @@
 
             <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="44dp"
+                android:layout_height="wrap_content"
+                android:minHeight="44dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
@@ -384,8 +381,7 @@
 
                 <TextView
                     android:id="@+id/tvBle"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
+                    style="@style/NlRowValue"
                     android:text="—"
                     android:textColor="@color/text_primary"
                     android:textSize="@dimen/font_caption" />
@@ -398,7 +394,8 @@
 
             <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="44dp"
+                android:layout_height="wrap_content"
+                android:minHeight="44dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
@@ -412,8 +409,7 @@
 
                 <TextView
                     android:id="@+id/tvDuration"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
+                    style="@style/NlRowValue"
                     android:text="—"
                     android:textColor="@color/text_primary"
                     android:textSize="@dimen/font_caption" />
@@ -426,7 +422,8 @@
 
             <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="44dp"
+                android:layout_height="wrap_content"
+                android:minHeight="44dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
@@ -440,8 +437,7 @@
 
                 <TextView
                     android:id="@+id/tvReconnect"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
+                    style="@style/NlRowValue"
                     android:text="0 次"
                     android:textColor="@color/text_primary"
                     android:textSize="@dimen/font_caption" />
@@ -476,7 +472,8 @@
                 android:id="@+id/btnSyncLocation"
                 style="@style/NlButton.Outline"
                 android:layout_width="match_parent"
-                android:layout_height="46dp"
+                android:layout_height="wrap_content"
+                android:minHeight="@dimen/touch_target_min"
                 android:layout_marginTop="@dimen/space_12"
                 android:text="立即把当前位置写入相机" />
 
@@ -544,7 +541,8 @@
                 android:id="@+id/btnCheckFirmware"
                 style="@style/NlButton.Primary"
                 android:layout_width="match_parent"
-                android:layout_height="46dp"
+                android:layout_height="wrap_content"
+                android:minHeight="@dimen/touch_target_min"
                 android:layout_marginTop="@dimen/space_12"
                 android:text="检查固件更新" />
 
@@ -552,7 +550,8 @@
                 android:id="@+id/btnOfficialFirmware"
                 style="@style/NlButton.Outline"
                 android:layout_width="match_parent"
-                android:layout_height="46dp"
+                android:layout_height="wrap_content"
+                android:minHeight="@dimen/touch_target_min"
                 android:layout_marginTop="@dimen/space_8"
                 android:text="打开尼康下载中心" />
         </LinearLayout>
@@ -577,7 +576,8 @@
                 android:id="@+id/btnCopyInfo"
                 style="@style/NlButton.Outline"
                 android:layout_width="match_parent"
-                android:layout_height="46dp"
+                android:layout_height="wrap_content"
+                android:minHeight="@dimen/touch_target_min"
                 android:text="复制相机信息" />
 
             <TextView
@@ -598,5 +598,5 @@
             android:text="N-Link 不下载、不刷写相机固件。固件升级请在相机上按尼康官方说明完成。"
             android:textColor="@color/text_tertiary"
             android:textSize="@dimen/font_foot" />
-    </LinearLayout>
+    </com.nikonlink.app.shared.ui.widget.ReadingColumn>
 </androidx.core.widget.NestedScrollView>

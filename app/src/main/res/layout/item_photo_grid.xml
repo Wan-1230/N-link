@@ -10,7 +10,10 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:padding="1dp">
+    android:padding="2dp"
+    android:focusable="true"
+    android:importantForAccessibility="yes"
+    android:descendantFocusability="blocksDescendants">
 
     <!-- 缩略图 -->
     <ImageView
@@ -18,7 +21,7 @@
         android:layout_width="0dp"
         android:layout_height="0dp"
         android:background="@color/panel_2"
-        android:contentDescription="照片缩略图"
+        android:importantForAccessibility="no"
         android:scaleType="centerCrop"
         app:layout_constraintDimensionRatio="1:1"
         app:layout_constraintEnd_toEndOf="parent"
@@ -27,6 +30,7 @@
 
     <!-- 加载中占位：极简线性 -->
     <ProgressBar
+        android:importantForAccessibility="no"
         android:id="@+id/progressThumb"
         android:layout_width="20dp"
         android:layout_height="20dp"
@@ -55,7 +59,7 @@
         android:layout_width="18dp"
         android:layout_height="18dp"
         android:layout_margin="6dp"
-        android:contentDescription="已标记"
+        android:importantForAccessibility="no"
         android:src="@drawable/ic_star"
         android:visibility="gone"
         app:layout_constraintStart_toStartOf="@id/ivThumb"
@@ -63,6 +67,7 @@
 
     <!-- 右上角选择圈：多选态每格都有（空心 = 未选，实心带勾 = 已选），非多选态隐藏 -->
     <FrameLayout
+        android:importantForAccessibility="noHideDescendants"
         android:id="@+id/checkContainer"
         android:layout_width="24dp"
         android:layout_height="24dp"
@@ -75,20 +80,21 @@
             android:id="@+id/checkImage"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:contentDescription="已选中" />
+            android:importantForAccessibility="no" />
 
         <ImageView
             android:id="@+id/checkTick"
             android:layout_width="14dp"
             android:layout_height="14dp"
             android:layout_gravity="center"
-            android:contentDescription="对勾"
+            android:importantForAccessibility="no"
             android:src="@drawable/ic_check"
             app:tint="@color/on_primary" />
     </FrameLayout>
 
     <!-- 左下角格式 / 时长角标 -->
     <TextView
+        android:importantForAccessibility="no"
         android:id="@+id/tvFormatBadge"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
@@ -110,6 +116,7 @@
       视觉口径与左下角格式角标一致（同底色、同圆角半径）。
     -->
     <TextView
+        android:importantForAccessibility="no"
         android:id="@+id/tvDownloadedBadge"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
@@ -123,6 +130,6 @@
         android:textSize="@dimen/font_foot"
         android:textStyle="bold"
         android:visibility="gone"
-        app:layout_constraintBottom_toBottomOf="@id/ivThumb"
+        app:layout_constraintBottom_toTopOf="@id/tvFormatBadge"
         app:layout_constraintEnd_toEndOf="@id/ivThumb" />
 </androidx.constraintlayout.widget.ConstraintLayout>

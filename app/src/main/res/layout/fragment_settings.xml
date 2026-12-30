@@ -17,25 +17,53 @@
         android:layout_height="match_parent"
         android:scrollbars="none">
 
-        <LinearLayout
+        <com.nikonlink.app.shared.ui.widget.ReadingColumn
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:layout_gravity="center_horizontal"
             android:orientation="vertical"
             android:paddingHorizontal="@dimen/page_margin"
             android:paddingVertical="@dimen/module_gap">
 
-            <!-- 支持开发：本页唯一的主行动点（v2.3.1 提升层级）。
-                 68dp 高 / 18dp 圆角 / 24dp 图标 / 17sp 加粗 —— 常规卡片是 52~60dp、12dp 圆角、
-                 白底描边，这里刻意拉开两档，纯色黑底在灰白列表里自带最高对比度。
-                 阴影按 token 着色（默认纯黑那圈在浅底上发硬）。窄屏防溢出：文案
-                 maxLines=1 + ellipsize，权重挤不下时截断而不是撑破。 -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_card"
+                android:orientation="vertical"
+                android:paddingHorizontal="18dp"
+                android:paddingVertical="@dimen/space_8">
+
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/switchSeniorMode"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:minHeight="@dimen/touch_target_primary"
+                    android:saveEnabled="false"
+                    android:text="@string/senior_mode"
+                    android:textColor="@color/text_primary"
+                    android:textSize="@dimen/font_body"
+                    android:textStyle="bold"
+                    app:thumbTint="@color/switch_thumb_tint"
+                    app:trackTint="@color/switch_track_tint" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="@dimen/space_8"
+                    android:text="@string/senior_mode_summary"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="@dimen/font_caption" />
+            </LinearLayout>
+
             <LinearLayout
                 android:id="@+id/rowSupport"
                 android:layout_width="match_parent"
-                android:layout_height="68dp"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/module_gap"
                 android:background="@drawable/bg_cta_primary"
                 android:elevation="3dp"
                 android:gravity="center_vertical"
+                android:minHeight="68dp"
                 android:orientation="horizontal"
                 android:outlineAmbientShadowColor="@color/glass_shadow_ambient"
                 android:outlineSpotShadowColor="@color/glass_shadow_key"
@@ -44,7 +72,7 @@
                 <ImageView
                     android:layout_width="24dp"
                     android:layout_height="24dp"
-                    android:contentDescription="支持开发"
+                    android:importantForAccessibility="no"
                     android:src="@drawable/ic_coffee"
                     app:tint="@color/on_dark_card" />
 
@@ -53,9 +81,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginStart="14dp"
                     android:layout_weight="1"
-                    android:ellipsize="end"
                     android:fontFamily="sans-serif"
-                    android:maxLines="1"
                     android:text="@string/txt_支持开发"
                     android:textColor="@color/on_dark_card"
                     android:textSize="@dimen/font_title"
@@ -64,7 +90,7 @@
                 <ImageView
                     android:layout_width="20dp"
                     android:layout_height="20dp"
-                    android:contentDescription="进入"
+                    android:importantForAccessibility="no"
                     android:src="@drawable/ic_chevron_right"
                     app:tint="@color/on_dark_card_variant" />
             </LinearLayout>
@@ -87,7 +113,8 @@
                 <LinearLayout
                     android:id="@+id/rowQuality"
                     android:layout_width="match_parent"
-                    android:layout_height="52dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="52dp"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
                     android:paddingHorizontal="18dp">
@@ -102,8 +129,7 @@
 
                     <TextView
                         android:id="@+id/tvQualityValue"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
+                        style="@style/NlRowValue"
                         android:text="@string/tv_quality_value_text"
                         android:textColor="@color/text_tertiary"
                         android:textSize="@dimen/font_caption" />
@@ -112,7 +138,7 @@
                         android:layout_width="16dp"
                         android:layout_height="16dp"
                         android:layout_marginStart="@dimen/space_4"
-                        android:contentDescription="修改"
+                        android:importantForAccessibility="no"
                         android:src="@drawable/ic_chevron_right"
                         app:tint="@color/text_tertiary" />
                 </LinearLayout>
@@ -131,7 +157,8 @@
                 <LinearLayout
                     android:id="@+id/rowRawPair"
                     android:layout_width="match_parent"
-                    android:layout_height="52dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="52dp"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
                     android:paddingHorizontal="18dp"
@@ -147,8 +174,7 @@
 
                     <TextView
                         android:id="@+id/tvRawPairValue"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
+                        style="@style/NlRowValue"
                         android:text="@string/tv_raw_pair_value_text"
                         android:textColor="@color/text_tertiary"
                         android:textSize="@dimen/font_caption" />
@@ -157,7 +183,7 @@
                         android:layout_width="16dp"
                         android:layout_height="16dp"
                         android:layout_marginStart="@dimen/space_4"
-                        android:contentDescription="修改"
+                        android:importantForAccessibility="no"
                         android:src="@drawable/ic_chevron_right"
                         app:tint="@color/text_tertiary" />
                 </LinearLayout>
@@ -171,7 +197,8 @@
                 <LinearLayout
                     android:id="@+id/rowSavePath"
                     android:layout_width="match_parent"
-                    android:layout_height="52dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="52dp"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
                     android:paddingHorizontal="18dp">
@@ -186,8 +213,7 @@
 
                     <TextView
                         android:id="@+id/tvSavePathValue"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
+                        style="@style/NlRowValue"
                         android:text="@string/tv_save_path_value_text"
                         android:textColor="@color/text_tertiary"
                         android:textSize="@dimen/font_caption" />
@@ -196,7 +222,7 @@
                         android:layout_width="16dp"
                         android:layout_height="16dp"
                         android:layout_marginStart="@dimen/space_4"
-                        android:contentDescription="修改"
+                        android:importantForAccessibility="no"
                         android:src="@drawable/ic_chevron_right"
                         app:tint="@color/text_tertiary" />
                 </LinearLayout>
@@ -209,7 +235,8 @@
 
                 <LinearLayout
                     android:layout_width="match_parent"
-                    android:layout_height="52dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="52dp"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
                     android:paddingHorizontal="18dp">
@@ -226,6 +253,9 @@
                         android:id="@+id/switchAutoDownload"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
+                        android:contentDescription="@string/txt_自动下载新照"
+                        android:minWidth="@dimen/touch_target_min"
+                        android:minHeight="@dimen/touch_target_min"
                         app:thumbTint="@color/switch_thumb_tint"
                         app:trackTint="@color/switch_track_tint" />
                 </LinearLayout>
@@ -239,7 +269,8 @@
                 <!-- F1 可选增强：标记后自动入队下载原图（默认关） -->
                 <LinearLayout
                     android:layout_width="match_parent"
-                    android:layout_height="52dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="52dp"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
                     android:paddingHorizontal="18dp">
@@ -269,6 +300,9 @@
                         android:id="@+id/switchMarkAutoDownload"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
+                        android:contentDescription="@string/txt_标记后自动下"
+                        android:minWidth="@dimen/touch_target_min"
+                        android:minHeight="@dimen/touch_target_min"
                         app:thumbTint="@color/switch_thumb_tint"
                         app:trackTint="@color/switch_track_tint" />
                 </LinearLayout>
@@ -335,6 +369,9 @@
                         android:id="@+id/switchCameraLocation"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
+                        android:contentDescription="@string/txt_向相机发送位置"
+                        android:minWidth="@dimen/touch_target_min"
+                        android:minHeight="@dimen/touch_target_min"
                         app:thumbTint="@color/switch_thumb_tint"
                         app:trackTint="@color/switch_track_tint" />
                 </LinearLayout>
@@ -382,6 +419,9 @@
                         android:id="@+id/switchShareKeepGps"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
+                        android:contentDescription="@string/txt_分享保留_g"
+                        android:minWidth="@dimen/touch_target_min"
+                        android:minHeight="@dimen/touch_target_min"
                         app:thumbTint="@color/switch_thumb_tint"
                         app:trackTint="@color/switch_track_tint" />
                 </LinearLayout>
@@ -395,7 +435,8 @@
                 <LinearLayout
                     android:id="@+id/rowGpsExplainer"
                     android:layout_width="match_parent"
-                    android:layout_height="48dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="@dimen/touch_target_min"
                     android:background="?attr/selectableItemBackground"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
@@ -436,7 +477,8 @@
                 <LinearLayout
                     android:id="@+id/rowConnPref"
                     android:layout_width="match_parent"
-                    android:layout_height="52dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="52dp"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
                     android:paddingHorizontal="18dp">
@@ -451,8 +493,7 @@
 
                     <TextView
                         android:id="@+id/tvConnPrefValue"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
+                        style="@style/NlRowValue"
                         android:text="@string/tv_conn_pref_value_text"
                         android:textColor="@color/text_tertiary"
                         android:textSize="@dimen/font_caption" />
@@ -461,7 +502,7 @@
                         android:layout_width="16dp"
                         android:layout_height="16dp"
                         android:layout_marginStart="@dimen/space_4"
-                        android:contentDescription="修改"
+                        android:importantForAccessibility="no"
                         android:src="@drawable/ic_chevron_right"
                         app:tint="@color/text_tertiary" />
                 </LinearLayout>
@@ -474,7 +515,8 @@
 
                 <LinearLayout
                     android:layout_width="match_parent"
-                    android:layout_height="52dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="52dp"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
                     android:paddingHorizontal="18dp">
@@ -504,6 +546,9 @@
                         android:id="@+id/switchWifi5G"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
+                        android:contentDescription="@string/txt_5_g_hz频"
+                        android:minWidth="@dimen/touch_target_min"
+                        android:minHeight="@dimen/touch_target_min"
                         app:thumbTint="@color/switch_thumb_tint"
                         app:trackTint="@color/switch_track_tint" />
                 </LinearLayout>
@@ -548,6 +593,9 @@
                         android:id="@+id/switchConn22"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
+                        android:contentDescription="@string/txt_v22连"
+                        android:minWidth="@dimen/touch_target_min"
+                        android:minHeight="@dimen/touch_target_min"
                         app:thumbTint="@color/switch_thumb_tint"
                         app:trackTint="@color/switch_track_tint" />
                 </LinearLayout>
@@ -592,6 +640,9 @@
                         android:id="@+id/switchGlass"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
+                        android:contentDescription="@string/txt_液态玻璃视觉"
+                        android:minWidth="@dimen/touch_target_min"
+                        android:minHeight="@dimen/touch_target_min"
                         app:thumbTint="@color/switch_thumb_tint"
                         app:trackTint="@color/switch_track_tint" />
                 </LinearLayout>
@@ -636,6 +687,9 @@
                         android:id="@+id/switchReduceTransparency"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
+                        android:contentDescription="@string/txt_降低透明度"
+                        android:minWidth="@dimen/touch_target_min"
+                        android:minHeight="@dimen/touch_target_min"
                         app:thumbTint="@color/switch_thumb_tint"
                         app:trackTint="@color/switch_track_tint" />
                 </LinearLayout>
@@ -649,7 +703,8 @@
                 <LinearLayout
                     android:id="@+id/rowConnDiag"
                     android:layout_width="match_parent"
-                    android:layout_height="52dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="52dp"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
                     android:paddingHorizontal="18dp">
@@ -664,8 +719,7 @@
 
                     <TextView
                         android:id="@+id/tvConnDiagValue"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
+                        style="@style/NlRowValue"
                         android:text="@string/tv_conn_diag_value_text"
                         android:textColor="@color/text_tertiary"
                         android:textSize="@dimen/font_caption" />
@@ -685,7 +739,8 @@
                 <LinearLayout
                     android:id="@+id/rowLabs"
                     android:layout_width="match_parent"
-                    android:layout_height="52dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="52dp"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
                     android:paddingHorizontal="18dp"
@@ -700,8 +755,7 @@
                         android:textSize="@dimen/font_body" />
 
                     <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
+                        style="@style/NlRowValue"
                         android:text="@string/txt_回退闸门"
                         android:textColor="@color/text_tertiary"
                         android:textSize="@dimen/font_caption" />
@@ -727,7 +781,8 @@
                 <LinearLayout
                     android:id="@+id/rowBackgroundRun"
                     android:layout_width="match_parent"
-                    android:layout_height="52dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="52dp"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
                     android:paddingHorizontal="18dp">
@@ -757,6 +812,9 @@
                         android:id="@+id/switchBackgroundRun"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
+                        android:contentDescription="@string/txt_后台运行"
+                        android:minWidth="@dimen/touch_target_min"
+                        android:minHeight="@dimen/touch_target_min"
                         app:thumbTint="@color/switch_thumb_tint"
                         app:trackTint="@color/switch_track_tint" />
                 </LinearLayout>
@@ -770,7 +828,8 @@
                 <LinearLayout
                     android:id="@+id/rowTheme"
                     android:layout_width="match_parent"
-                    android:layout_height="52dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="52dp"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
                     android:paddingHorizontal="18dp">
@@ -785,8 +844,7 @@
 
                     <TextView
                         android:id="@+id/tvThemeValue"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
+                        style="@style/NlRowValue"
                         android:text="@string/tv_theme_value_text"
                         android:textColor="@color/text_tertiary"
                         android:textSize="@dimen/font_caption" />
@@ -795,7 +853,7 @@
                         android:layout_width="16dp"
                         android:layout_height="16dp"
                         android:layout_marginStart="@dimen/space_4"
-                        android:contentDescription="修改"
+                        android:importantForAccessibility="no"
                         android:src="@drawable/ic_chevron_right"
                         app:tint="@color/text_tertiary" />
                 </LinearLayout>
@@ -809,7 +867,8 @@
                 <LinearLayout
                     android:id="@+id/rowClearCache"
                     android:layout_width="match_parent"
-                    android:layout_height="52dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="52dp"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
                     android:paddingHorizontal="18dp">
@@ -824,8 +883,7 @@
 
                     <TextView
                         android:id="@+id/tvCacheValue"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
+                        style="@style/NlRowValue"
                         android:text="0 MB"
                         android:textColor="@color/text_tertiary"
                         android:textSize="@dimen/font_caption" />
@@ -840,7 +898,8 @@
                 <LinearLayout
                     android:id="@+id/rowExportLog"
                     android:layout_width="match_parent"
-                    android:layout_height="52dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="52dp"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
                     android:paddingHorizontal="18dp">
@@ -872,7 +931,8 @@
                 <LinearLayout
                     android:id="@+id/rowCopyDiag"
                     android:layout_width="match_parent"
-                    android:layout_height="52dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="52dp"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
                     android:paddingHorizontal="18dp">
@@ -904,7 +964,8 @@
                 <LinearLayout
                     android:id="@+id/rowEvidence"
                     android:layout_width="match_parent"
-                    android:layout_height="52dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="52dp"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
                     android:paddingHorizontal="18dp">
@@ -936,7 +997,8 @@
                 <LinearLayout
                     android:id="@+id/rowProbePc"
                     android:layout_width="match_parent"
-                    android:layout_height="52dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="52dp"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
                     android:paddingHorizontal="18dp">
@@ -968,7 +1030,8 @@
                 <LinearLayout
                     android:id="@+id/rowRemux"
                     android:layout_width="match_parent"
-                    android:layout_height="52dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="52dp"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
                     android:paddingHorizontal="18dp">
@@ -999,7 +1062,8 @@
                 <LinearLayout
                     android:id="@+id/rowCheckUpdate"
                     android:layout_width="match_parent"
-                    android:layout_height="52dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="52dp"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
                     android:paddingHorizontal="18dp">
@@ -1014,9 +1078,7 @@
 
                     <TextView
                         android:id="@+id/tvUpdateValue"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:maxLines="1"
+                        style="@style/NlRowValue"
                         android:textColor="@color/text_tertiary"
                         android:textSize="@dimen/font_caption" />
 
@@ -1038,7 +1100,8 @@
                 <LinearLayout
                     android:id="@+id/rowQuarkUpdate"
                     android:layout_width="match_parent"
-                    android:layout_height="52dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="52dp"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
                     android:paddingHorizontal="18dp">
@@ -1053,8 +1116,7 @@
 
                     <TextView
                         android:id="@+id/tvQuarkValue"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
+                        style="@style/NlRowValue"
                         android:text="@string/tv_quark_value_text"
                         android:textColor="@color/text_tertiary"
                         android:textSize="@dimen/font_caption" />
@@ -1077,7 +1139,8 @@
                 <LinearLayout
                     android:id="@+id/rowBaiduUpdate"
                     android:layout_width="match_parent"
-                    android:layout_height="52dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="52dp"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
                     android:paddingHorizontal="18dp">
@@ -1092,8 +1155,7 @@
 
                     <TextView
                         android:id="@+id/tvBaiduValue"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
+                        style="@style/NlRowValue"
                         android:text="@string/tv_baidu_value_text"
                         android:textColor="@color/text_tertiary"
                         android:textSize="@dimen/font_caption" />
@@ -1116,7 +1178,8 @@
                 <LinearLayout
                     android:id="@+id/rowAbout"
                     android:layout_width="match_parent"
-                    android:layout_height="52dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="52dp"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
                     android:paddingHorizontal="18dp">
@@ -1132,7 +1195,7 @@
                     <ImageView
                         android:layout_width="16dp"
                         android:layout_height="16dp"
-                        android:contentDescription="进入"
+                        android:importantForAccessibility="no"
                         android:src="@drawable/ic_chevron_right"
                         app:tint="@color/text_tertiary" />
                 </LinearLayout>
@@ -1156,7 +1219,8 @@
                 <LinearLayout
                     android:id="@+id/rowTutorial"
                     android:layout_width="match_parent"
-                    android:layout_height="52dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="52dp"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
                     android:paddingHorizontal="18dp">
@@ -1172,7 +1236,7 @@
                     <ImageView
                         android:layout_width="16dp"
                         android:layout_height="16dp"
-                        android:contentDescription="进入"
+                        android:importantForAccessibility="no"
                         android:src="@drawable/ic_chevron_right"
                         app:tint="@color/text_tertiary" />
                 </LinearLayout>
@@ -1186,7 +1250,8 @@
                 <LinearLayout
                     android:id="@+id/rowFaq"
                     android:layout_width="match_parent"
-                    android:layout_height="52dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="52dp"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
                     android:paddingHorizontal="18dp">
@@ -1202,7 +1267,7 @@
                     <ImageView
                         android:layout_width="16dp"
                         android:layout_height="16dp"
-                        android:contentDescription="进入"
+                        android:importantForAccessibility="no"
                         android:src="@drawable/ic_chevron_right"
                         app:tint="@color/text_tertiary" />
                 </LinearLayout>
@@ -1216,7 +1281,8 @@
                 <LinearLayout
                     android:id="@+id/rowFeedback"
                     android:layout_width="match_parent"
-                    android:layout_height="52dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="52dp"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
                     android:paddingHorizontal="18dp">
@@ -1232,12 +1298,12 @@
                     <ImageView
                         android:layout_width="16dp"
                         android:layout_height="16dp"
-                        android:contentDescription="进入"
+                        android:importantForAccessibility="no"
                         android:src="@drawable/ic_chevron_right"
                         app:tint="@color/text_tertiary" />
                 </LinearLayout>
             </LinearLayout>
-        </LinearLayout>
+        </com.nikonlink.app.shared.ui.widget.ReadingColumn>
     </ScrollView>
 
     <!-- 覆盖式顶栏：压在滚动区之上。几何与底色来自 NlTopChrome / NlTopBar / NlTopDivider -->

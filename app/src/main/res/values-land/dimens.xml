@@ -14,11 +14,11 @@
      重建顺序稍有不慎就是黑屏，必须连着真机验，故未在本轮做。 -->
 <resources>
     <!-- 工具行：控件内部自然高随之收紧，否则 48dp 会把标签裁掉 -->
-    <dimen name="lv_tool_h">48dp</dimen>
+    <dimen name="lv_tool_h">@dimen/touch_target_min</dimen>
     <dimen name="lv_tool_pad_top">2dp</dimen>
     <dimen name="lv_tool_pad_bottom">2dp</dimen>
     <dimen name="lv_tool_icon_box_h">24dp</dimen>
-    <dimen name="lv_tool_icon_h">22dp</dimen>
+    <dimen name="lv_tool_icon_h">24dp</dimen>
 
     <!-- 参数条：五格芯片的内边距与间距 -->
     <dimen name="lv_param_pad_v">2dp</dimen>
@@ -26,7 +26,7 @@
     <dimen name="lv_param_cell_margin">2dp</dimen>
 
     <!-- 快门行：横屏是双手握持，快门键 56dp 仍在拇指可及范围内 -->
-    <dimen name="lv_shutter">56dp</dimen>
+    <dimen name="lv_shutter">@dimen/touch_target_primary</dimen>
     <dimen name="lv_shutter_inner">42dp</dimen>
     <dimen name="lv_shutter_row_pad_top">2dp</dimen>
     <dimen name="lv_shutter_row_pad_bottom">6dp</dimen>

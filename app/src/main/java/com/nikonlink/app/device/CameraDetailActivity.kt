@@ -6,12 +6,12 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.GridLayout
 import android.widget.TextView
-import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.nikonlink.app.MainActivity
@@ -32,6 +32,7 @@ import com.nikonlink.app.device.ptp.PtpConstants
 import com.nikonlink.app.device.ptp.PtpSessionManager
 import com.nikonlink.app.device.usb.UsbPtpManager
 import com.nikonlink.app.shared.common.AppSettings
+import com.nikonlink.app.shared.ui.NLinkActivity
 import com.nikonlink.app.shared.ui.NlFeedback
 import com.nikonlink.app.shared.ui.glass.NlGlass
 import dagger.hilt.android.AndroidEntryPoint
@@ -51,7 +52,7 @@ import javax.inject.Inject
  * - **不提供固件刷写**——N-Link 不接管相机升级流程。
  */
 @AndroidEntryPoint
-class CameraDetailActivity : AppCompatActivity() {
+class CameraDetailActivity : NLinkActivity() {
 
     @Inject
     lateinit var params: CameraParameterManager
@@ -91,6 +92,9 @@ class CameraDetailActivity : AppCompatActivity() {
         binding.btnOfficialFirmware.setOnClickListener { openOfficialDownloadCenter() }
         binding.btnCopyInfo.setOnClickListener { copyCameraInfo() }
         binding.btnSyncLocation.setOnClickListener { syncLocationNow() }
+        binding.capabilityGrid.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
+            if (right - left != oldRight - oldLeft) renderCapabilities()
+        }
 
         observe()
     }
@@ -219,8 +223,10 @@ class CameraDetailActivity : AppCompatActivity() {
 
     private fun renderCapabilities() {
         val grid = binding.capabilityGrid
+        val cellWidth = dp(120) * resources.configuration.fontScale.coerceAtLeast(1f)
+        val columns = ((grid.width - grid.paddingLeft - grid.paddingRight) / cellWidth).toInt().coerceIn(1, 3)
         grid.removeAllViews()
-        grid.columnCount = 2
+        grid.columnCount = columns
         val ops = ptpSession.lastSupportedOperations.takeIf { ptpSession.isConnected() }
         data class Capability(val label: String, val required: List<Int>)
 
@@ -240,6 +246,11 @@ class CameraDetailActivity : AppCompatActivity() {
                     false -> "— ${capability.label}"
                     null -> "? ${capability.label}"
                 }
+                contentDescription = capability.label + when (supported) {
+                    true -> "，支持"
+                    false -> "，不支持"
+                    null -> "，未知"
+                }
                 gravity = Gravity.CENTER
                 setTextColor(
                     ContextCompat.getColor(
@@ -250,7 +261,9 @@ class CameraDetailActivity : AppCompatActivity() {
                         }
                     )
                 )
-                textSize = 12f
+                setTextSize(TypedValue.COMPLEX_UNIT_PX, resources.getDimension(R.dimen.font_caption))
+                minHeight = dp(36)
+                setPadding(dp(4), dp(8), dp(4), dp(8))
                 background = ContextCompat.getDrawable(
                     this@CameraDetailActivity,
                     R.drawable.bg_chip
@@ -258,7 +271,7 @@ class CameraDetailActivity : AppCompatActivity() {
             }
             val lp = GridLayout.LayoutParams().apply {
                 width = 0
-                height = dp(36)
+                height = ViewGroup.LayoutParams.WRAP_CONTENT
                 columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
                 setMargins(dp(4), dp(4), dp(4), dp(4))
             }

@@ -12,7 +12,7 @@ import android.provider.MediaStore
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.ImageView
-import androidx.appcompat.app.AppCompatActivity
+import com.nikonlink.app.shared.ui.NLinkActivity
 import androidx.core.content.FileProvider
 import com.nikonlink.app.R
 import com.nikonlink.app.databinding.ActivitySupportBinding
@@ -35,7 +35,7 @@ import java.io.FileOutputStream
  * - 纯静态页面：二维码打包进 APK（drawable-nodpi），无网络请求、不引入支付 SDK。
  */
 @AndroidEntryPoint
-class SupportActivity : AppCompatActivity() {
+class SupportActivity : NLinkActivity() {
 
     companion object {
         private const val TAG = "Support"

@@ -28,12 +28,14 @@
         android:scaleType="fitCenter" />
 
     <com.nikonlink.app.camera.liveview.ViewfinderOverlayView
+        android:importantForAccessibility="no"
         android:id="@+id/viewGridOverlay"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:visibility="visible" />
 
     <View
+        android:importantForAccessibility="no"
         android:id="@+id/viewFocusIndicator"
         android:layout_width="64dp"
         android:layout_height="64dp"
@@ -41,6 +43,7 @@
         android:visibility="gone" />
 
     <View
+        android:importantForAccessibility="no"
         android:id="@+id/viewFlash"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
@@ -75,8 +78,8 @@
 
             <com.nikonlink.app.camera.liveview.HistogramView
                 android:id="@+id/viewHistogram"
-                android:layout_width="@dimen/lv_graph_w"
-                android:layout_height="48dp"
+                android:layout_width="@dimen/liveview_graph_width"
+                android:layout_height="@dimen/liveview_graph_height"
                 android:layout_marginTop="@dimen/space_4" />
         </LinearLayout>
 
@@ -99,156 +102,183 @@
 
             <com.nikonlink.app.camera.liveview.WaveformView
                 android:id="@+id/viewWaveform"
-                android:layout_width="@dimen/lv_graph_w"
-                android:layout_height="48dp"
+                android:layout_width="@dimen/liveview_graph_width"
+                android:layout_height="@dimen/liveview_graph_height"
                 android:layout_marginTop="@dimen/space_4" />
         </LinearLayout>
     </LinearLayout>
 
     <!-- 顶栏渐变浮层：关闭 | 模式 · AF | 监看状态 · 显示辅助 -->
-    <LinearLayout
-        android:id="@+id/topBar"
+    <HorizontalScrollView
+        android:id="@+id/liveviewTopScroll"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="top"
-        android:background="@drawable/bg_lv_top_fade"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingHorizontal="@dimen/lv_bar_h_padding"
-        android:paddingTop="6dp"
-        android:paddingBottom="10dp">
-
-        <ImageView
-            android:id="@+id/btnClose"
-            android:layout_width="@dimen/lv_icon_btn_land"
-            android:layout_height="@dimen/lv_icon_btn_land"
-            android:background="@drawable/bg_lv_chip"
-            android:contentDescription="关闭"
-            android:padding="@dimen/space_8"
-            android:src="@drawable/ic_close"
-            app:tint="@color/white" />
-
-        <View
-            android:layout_width="0dp"
-            android:layout_height="1dp"
-            android:layout_weight="1" />
-
-        <TextView
-            android:id="@+id/tvModeTag"
+        android:fillViewport="true"
+        android:scrollbars="horizontal">
+        <LinearLayout
+            android:id="@+id/topBar"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:background="@drawable/bg_lv_chip"
-            android:gravity="center"
-            android:minWidth="34dp"
-            android:paddingHorizontal="10dp"
-            android:paddingVertical="5dp"
-            android:singleLine="true"
-            android:text="P"
-            android:textColor="@color/lv_text"
-            android:textSize="@dimen/font_caption"
-            android:textStyle="bold" />
+            android:layout_gravity="top"
+            android:background="@drawable/bg_lv_top_fade"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="@dimen/lv_bar_h_padding"
+            android:paddingTop="6dp"
+            android:paddingBottom="10dp">
 
-        <TextView
-            android:id="@+id/btnAfMode"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
-            android:background="@drawable/bg_lv_chip"
-            android:gravity="center"
-            android:paddingHorizontal="10dp"
-            android:paddingVertical="5dp"
-            android:singleLine="true"
-            android:text="AF-C"
-            android:textColor="@color/lv_text"
-            android:textSize="@dimen/font_nav"
-            android:textStyle="bold" />
+            <ImageView
+                android:focusable="true"
+                android:id="@+id/btnClose"
+                android:layout_width="@dimen/touch_target_min"
+                android:layout_height="@dimen/touch_target_min"
+                android:background="@drawable/bg_lv_chip"
+                android:contentDescription="关闭"
+                android:padding="@dimen/space_12"
+                android:src="@drawable/ic_close"
+                app:tint="@color/white" />
 
-        <!-- 帧率/延迟在横屏不显示：空间全留给画面（代码里也会再兜一层） -->
-        <TextView
-            android:id="@+id/tvPerformance"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:ellipsize="end"
-            android:maxEms="9"
-            android:singleLine="true"
-            android:text="0 FPS · 0 ms"
-            android:textColor="@color/lv_text_dim"
-            android:textSize="@dimen/font_foot"
-            android:visibility="gone" />
+            <View
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
 
-        <TextView
-            android:id="@+id/tvLvState"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="@dimen/lv_cell_gap"
-            android:background="@drawable/bg_lv_state_bad"
-            android:ellipsize="end"
-            android:paddingHorizontal="10dp"
-            android:paddingVertical="5dp"
-            android:singleLine="true"
-            android:text="@string/tv_lv_state_text"
-            android:textColor="@color/lv_text"
-            android:textSize="@dimen/font_foot"
-            android:textStyle="bold" />
+            <TextView
+                android:focusable="true"
+                android:minHeight="@dimen/touch_target_min"
+                android:id="@+id/tvModeTag"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_lv_chip"
+                android:gravity="center"
+                android:minWidth="@dimen/touch_target_min"
+                android:paddingHorizontal="10dp"
+                android:paddingVertical="5dp"
+                android:singleLine="true"
+                android:text="P"
+                android:textColor="@color/lv_text"
+                android:textSize="@dimen/liveview_control_text"
+                android:textStyle="bold" />
 
-        <ImageView
-            android:id="@+id/btnOverlays"
-            android:layout_width="@dimen/lv_icon_btn_land"
-            android:layout_height="@dimen/lv_icon_btn_land"
-            android:layout_marginStart="@dimen/lv_cell_gap"
-            android:background="@drawable/bg_lv_chip"
-            android:contentDescription="显示辅助"
-            android:padding="@dimen/space_8"
-            android:src="@drawable/ic_lv_disp"
-            app:tint="@color/white" />
-    </LinearLayout>
+            <TextView
+                android:focusable="true"
+                android:minHeight="@dimen/touch_target_min"
+                android:minWidth="@dimen/touch_target_min"
+                android:id="@+id/btnAfMode"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:background="@drawable/bg_lv_chip"
+                android:gravity="center"
+                android:paddingHorizontal="10dp"
+                android:paddingVertical="5dp"
+                android:singleLine="true"
+                android:text="AF-C"
+                android:textColor="@color/lv_text"
+                android:textSize="@dimen/liveview_control_text"
+                android:textStyle="bold" />
 
-    <LinearLayout
+            <!-- 帧率/延迟在横屏不显示：空间全留给画面（代码里也会再兜一层） -->
+            <TextView
+                android:id="@+id/tvPerformance"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxEms="9"
+                android:singleLine="true"
+                android:text="0 FPS · 0 ms"
+                android:textColor="@color/lv_text_dim"
+                android:textSize="@dimen/font_foot"
+                android:visibility="gone" />
+
+            <TextView
+                android:maxEms="8"
+                android:gravity="center"
+                android:focusable="true"
+                android:minHeight="@dimen/touch_target_min"
+                android:minWidth="@dimen/touch_target_min"
+                android:id="@+id/tvLvState"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="@dimen/lv_cell_gap"
+                android:background="@drawable/bg_lv_state_bad"
+                android:ellipsize="end"
+                android:paddingHorizontal="10dp"
+                android:paddingVertical="5dp"
+                android:singleLine="true"
+                android:text="@string/tv_lv_state_text"
+                android:textColor="@color/lv_text"
+                android:textSize="@dimen/liveview_control_text"
+                android:textStyle="bold" />
+
+            <ImageView
+                android:focusable="true"
+                android:id="@+id/btnOverlays"
+                android:layout_width="@dimen/touch_target_min"
+                android:layout_height="@dimen/touch_target_min"
+                android:layout_marginStart="@dimen/lv_cell_gap"
+                android:background="@drawable/bg_lv_chip"
+                android:contentDescription="显示辅助"
+                android:padding="@dimen/space_12"
+                android:src="@drawable/ic_lv_disp"
+                app:tint="@color/white" />
+        </LinearLayout>
+    </HorizontalScrollView>
+
+    <ScrollView
+        android:layout_marginHorizontal="@dimen/space_24"
         android:id="@+id/cardLvState"
-        android:layout_width="wrap_content"
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="center"
         android:background="@drawable/bg_lv_card"
-        android:gravity="center_horizontal"
-        android:orientation="vertical"
         android:paddingHorizontal="28dp"
         android:paddingVertical="10dp"
         android:visibility="gone">
-
-        <TextView
-            android:id="@+id/tvStateTitle"
-            android:layout_width="wrap_content"
+        <LinearLayout
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="@string/tv_state_title_text"
-            android:textColor="@color/lv_text"
-            android:textSize="@dimen/font_title"
-            android:textStyle="bold" />
+            android:orientation="vertical"
+            android:gravity="center_horizontal">
 
-        <TextView
-            android:id="@+id/tvStateDesc"
-            android:layout_width="220dp"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:ellipsize="end"
-            android:gravity="center"
-            android:maxLines="2"
-            android:text="@string/tv_state_desc_text"
-            android:textColor="@color/lv_text_dim"
-            android:textSize="@dimen/font_nav" />
+            <TextView
+                android:id="@+id/tvStateTitle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/tv_state_title_text"
+                android:textColor="@color/lv_text"
+                android:textSize="@dimen/font_title"
+                android:textStyle="bold" />
 
-        <TextView
-            android:id="@+id/btnStateAction"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="@dimen/space_8"
-            android:background="@drawable/bg_lv_action"
-            android:paddingHorizontal="@dimen/space_24"
-            android:paddingVertical="@dimen/space_8"
-            android:text="@string/btn_state_action_text"
-            android:textColor="@color/lv_on_solid"
-            android:textSize="@dimen/font_caption"
-            android:textStyle="bold" />
-    </LinearLayout>
+            <TextView
+                android:id="@+id/tvStateDesc"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:gravity="center"
+                android:text="@string/tv_state_desc_text"
+                android:textColor="@color/lv_text_dim"
+                android:textSize="@dimen/font_nav" />
+
+            <TextView
+                android:focusable="true"
+                android:gravity="center"
+                android:minWidth="@dimen/touch_target_primary"
+                android:minHeight="@dimen/touch_target_primary"
+                android:id="@+id/btnStateAction"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_8"
+                android:background="@drawable/bg_lv_action"
+                android:paddingHorizontal="@dimen/space_24"
+                android:paddingVertical="@dimen/space_8"
+                android:text="@string/btn_state_action_text"
+                android:textColor="@color/lv_on_solid"
+                android:textSize="@dimen/liveview_control_text"
+                android:textStyle="bold" />
+        </LinearLayout>
+    </ScrollView>
 
     <!-- 底部控制簇：整条共用一层向上渐隐的深色渐变，内部三段都不再各自实心 -->
     <LinearLayout
@@ -260,719 +290,774 @@
         android:orientation="vertical">
 
         <!-- 参数带 + 工具图标并成一行（旧版是上下两行，各带一片实心面板） -->
-        <LinearLayout
+        <ScrollView
+            android:id="@+id/liveviewControlsScroll"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingTop="2dp">
-
+            android:scrollbars="vertical">
             <LinearLayout
-                android:id="@+id/paramsBar"
-                android:layout_width="0dp"
+                android:id="@+id/liveviewControlRows"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:orientation="horizontal">
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingTop="2dp">
 
-                <LinearLayout
-                    android:id="@+id/cellShutter"
-                    android:layout_width="0dp"
+                <HorizontalScrollView
+                    android:id="@+id/liveviewParamsScroll"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:gravity="center"
-                    android:orientation="vertical"
-                    android:paddingVertical="2dp">
-
-                    <TextView
+                    android:fillViewport="true"
+                    android:scrollbars="horizontal">
+                    <LinearLayout
+                        android:id="@+id/paramsBar"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="S"
-                        android:textColor="@color/lv_text_dim"
-                        android:textSize="@dimen/font_foot" />
+                        android:orientation="horizontal">
 
-                    <TextView
-                        android:id="@+id/tvShutterValue"
-                        android:fontFeatureSettings="tnum"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:ellipsize="end"
-                        android:singleLine="true"
-                        android:text="--"
-                        android:textColor="@color/lv_text"
-                        android:textSize="@dimen/font_nav"
-                        android:textStyle="bold" />
-                </LinearLayout>
+                        <LinearLayout
+                            android:focusable="true"
+                            android:minHeight="@dimen/touch_target_min"
+                            android:id="@+id/cellShutter"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:gravity="center"
+                            android:orientation="vertical"
+                            android:paddingVertical="2dp">
 
-                <LinearLayout
-                    android:id="@+id/cellAperture"
-                    android:layout_width="0dp"
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="S"
+                                android:textColor="@color/lv_text_dim"
+                                android:textSize="@dimen/font_foot" />
+
+                            <TextView
+                                android:id="@+id/tvShutterValue"
+                                android:fontFeatureSettings="tnum"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:ellipsize="end"
+                                android:singleLine="true"
+                                android:text="--"
+                                android:textColor="@color/lv_text"
+                                android:textSize="@dimen/liveview_value_text"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:focusable="true"
+                            android:minHeight="@dimen/touch_target_min"
+                            android:id="@+id/cellAperture"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:gravity="center"
+                            android:orientation="vertical"
+                            android:paddingVertical="2dp">
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="A"
+                                android:textColor="@color/lv_text_dim"
+                                android:textSize="@dimen/font_foot" />
+
+                            <TextView
+                                android:id="@+id/tvApertureValue"
+                                android:fontFeatureSettings="tnum"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:ellipsize="end"
+                                android:singleLine="true"
+                                android:text="--"
+                                android:textColor="@color/lv_text"
+                                android:textSize="@dimen/liveview_value_text"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:focusable="true"
+                            android:minHeight="@dimen/touch_target_min"
+                            android:id="@+id/cellIso"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:gravity="center"
+                            android:orientation="vertical"
+                            android:paddingVertical="2dp">
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="ISO"
+                                android:textColor="@color/lv_text_dim"
+                                android:textSize="@dimen/font_foot" />
+
+                            <TextView
+                                android:id="@+id/tvIsoValue"
+                                android:fontFeatureSettings="tnum"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:ellipsize="end"
+                                android:singleLine="true"
+                                android:text="--"
+                                android:textColor="@color/lv_text"
+                                android:textSize="@dimen/liveview_value_text"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:focusable="true"
+                            android:minHeight="@dimen/touch_target_min"
+                            android:id="@+id/cellEv"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:gravity="center"
+                            android:orientation="vertical"
+                            android:paddingVertical="2dp">
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="EV"
+                                android:textColor="@color/lv_text_dim"
+                                android:textSize="@dimen/font_foot" />
+
+                            <TextView
+                                android:id="@+id/tvEvValue"
+                                android:fontFeatureSettings="tnum"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:ellipsize="end"
+                                android:singleLine="true"
+                                android:text="--"
+                                android:textColor="@color/lv_text"
+                                android:textSize="@dimen/liveview_value_text"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:focusable="true"
+                            android:minHeight="@dimen/touch_target_min"
+                            android:id="@+id/cellWb"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:gravity="center"
+                            android:orientation="vertical"
+                            android:paddingVertical="2dp">
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="WB"
+                                android:textColor="@color/lv_text_dim"
+                                android:textSize="@dimen/font_foot" />
+
+                            <TextView
+                                android:id="@+id/tvWbValue"
+                                android:fontFeatureSettings="tnum"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:ellipsize="end"
+                                android:singleLine="true"
+                                android:text="--"
+                                android:textColor="@color/lv_text"
+                                android:textSize="@dimen/liveview_value_text"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+                    </LinearLayout>
+                </HorizontalScrollView>
+
+
+                <HorizontalScrollView
+                    android:id="@+id/liveviewToolsScroll"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:gravity="center"
-                    android:orientation="vertical"
-                    android:paddingVertical="2dp">
-
-                    <TextView
+                    android:fillViewport="true"
+                    android:scrollbars="horizontal">
+                    <LinearLayout
+                        android:id="@+id/toolbarArea"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="A"
-                        android:textColor="@color/lv_text_dim"
-                        android:textSize="@dimen/font_foot" />
+                        android:orientation="horizontal">
 
-                    <TextView
-                        android:id="@+id/tvApertureValue"
-                        android:fontFeatureSettings="tnum"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:ellipsize="end"
-                        android:singleLine="true"
-                        android:text="--"
-                        android:textColor="@color/lv_text"
-                        android:textSize="@dimen/font_nav"
-                        android:textStyle="bold" />
-                </LinearLayout>
+                        <com.nikonlink.app.shared.ui.widget.ToolItemView
+                            android:id="@+id/toolFocus"
+                            android:layout_width="52dp"
+                            android:layout_height="wrap_content"
+                            app:toolIcon="@drawable/ic_focus"
+                            app:toolLabel="对焦" />
 
-                <LinearLayout
-                    android:id="@+id/cellIso"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:gravity="center"
-                    android:orientation="vertical"
-                    android:paddingVertical="2dp">
+                        <com.nikonlink.app.shared.ui.widget.ToolItemView
+                            android:id="@+id/toolExposure"
+                            android:layout_width="52dp"
+                            android:layout_height="wrap_content"
+                            app:toolIcon="@drawable/ic_lv_exposure"
+                            app:toolLabel="曝光" />
 
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="ISO"
-                        android:textColor="@color/lv_text_dim"
-                        android:textSize="@dimen/font_foot" />
+                        <com.nikonlink.app.shared.ui.widget.ToolItemView
+                            android:id="@+id/toolWb"
+                            android:layout_width="52dp"
+                            android:layout_height="wrap_content"
+                            app:toolIcon="@drawable/ic_lv_wb"
+                            app:toolLabel="白平衡" />
 
-                    <TextView
-                        android:id="@+id/tvIsoValue"
-                        android:fontFeatureSettings="tnum"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:ellipsize="end"
-                        android:singleLine="true"
-                        android:text="--"
-                        android:textColor="@color/lv_text"
-                        android:textSize="@dimen/font_nav"
-                        android:textStyle="bold" />
-                </LinearLayout>
+                        <com.nikonlink.app.shared.ui.widget.ToolItemView
+                            android:id="@+id/toolMetering"
+                            android:layout_width="52dp"
+                            android:layout_height="wrap_content"
+                            app:toolIcon="@drawable/ic_lv_metering"
+                            app:toolLabel="测光" />
 
-                <LinearLayout
-                    android:id="@+id/cellEv"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:gravity="center"
-                    android:orientation="vertical"
-                    android:paddingVertical="2dp">
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="EV"
-                        android:textColor="@color/lv_text_dim"
-                        android:textSize="@dimen/font_foot" />
-
-                    <TextView
-                        android:id="@+id/tvEvValue"
-                        android:fontFeatureSettings="tnum"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:ellipsize="end"
-                        android:singleLine="true"
-                        android:text="--"
-                        android:textColor="@color/lv_text"
-                        android:textSize="@dimen/font_nav"
-                        android:textStyle="bold" />
-                </LinearLayout>
-
-                <LinearLayout
-                    android:id="@+id/cellWb"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:gravity="center"
-                    android:orientation="vertical"
-                    android:paddingVertical="2dp">
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="WB"
-                        android:textColor="@color/lv_text_dim"
-                        android:textSize="@dimen/font_foot" />
-
-                    <TextView
-                        android:id="@+id/tvWbValue"
-                        android:fontFeatureSettings="tnum"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:ellipsize="end"
-                        android:singleLine="true"
-                        android:text="--"
-                        android:textColor="@color/lv_text"
-                        android:textSize="@dimen/font_foot"
-                        android:textStyle="bold" />
-                </LinearLayout>
+                        <com.nikonlink.app.shared.ui.widget.ToolItemView
+                            android:id="@+id/toolMore"
+                            android:layout_width="52dp"
+                            android:layout_height="wrap_content"
+                            app:toolIcon="@drawable/ic_lv_more"
+                            app:toolLabel="画面" />
+                    </LinearLayout>
+                </HorizontalScrollView>
             </LinearLayout>
-
-            <View
-                android:layout_width="1dp"
-                android:layout_height="26dp"
-                android:layout_marginHorizontal="10dp"
-                android:background="@color/lv_outline" />
-
-            <LinearLayout
-                android:id="@+id/toolbarArea"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:orientation="horizontal">
-
-                <com.nikonlink.app.shared.ui.widget.ToolItemView
-                    android:id="@+id/toolFocus"
-                    android:layout_width="52dp"
-                    android:layout_height="wrap_content"
-                    app:toolIcon="@drawable/ic_focus"
-                    app:toolLabel="对焦" />
-
-                <com.nikonlink.app.shared.ui.widget.ToolItemView
-                    android:id="@+id/toolExposure"
-                    android:layout_width="52dp"
-                    android:layout_height="wrap_content"
-                    app:toolIcon="@drawable/ic_lv_exposure"
-                    app:toolLabel="曝光" />
-
-                <com.nikonlink.app.shared.ui.widget.ToolItemView
-                    android:id="@+id/toolWb"
-                    android:layout_width="52dp"
-                    android:layout_height="wrap_content"
-                    app:toolIcon="@drawable/ic_lv_wb"
-                    app:toolLabel="白平衡" />
-
-                <com.nikonlink.app.shared.ui.widget.ToolItemView
-                    android:id="@+id/toolMetering"
-                    android:layout_width="52dp"
-                    android:layout_height="wrap_content"
-                    app:toolIcon="@drawable/ic_lv_metering"
-                    app:toolLabel="测光" />
-
-                <com.nikonlink.app.shared.ui.widget.ToolItemView
-                    android:id="@+id/toolMore"
-                    android:layout_width="52dp"
-                    android:layout_height="wrap_content"
-                    app:toolIcon="@drawable/ic_lv_more"
-                    app:toolLabel="画面" />
-            </LinearLayout>
-        </LinearLayout>
+        </ScrollView>
 
         <!-- 参数面板：与工具栏互斥，顶替它所在的位置展开 -->
-        <FrameLayout
-            android:id="@+id/panelHost"
+        <ScrollView
+            android:id="@+id/liveviewPanelScroll"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:paddingHorizontal="@dimen/lv_cell_gap"
-            android:paddingTop="2dp">
-
-            <LinearLayout
-                android:id="@+id/panelFocus"
+            android:visibility="gone"
+            android:scrollbars="vertical">
+            <FrameLayout
+                android:id="@+id/panelHost"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:background="@drawable/bg_lv_sheet_fade"
-                android:orientation="vertical"
-                android:paddingHorizontal="@dimen/lv_sheet_pad_h"
-                android:paddingTop="10dp"
-                android:paddingBottom="@dimen/space_12"
-                android:visibility="gone">
-
-                <com.nikonlink.app.shared.ui.widget.SegmentBar
-                    android:id="@+id/segAf"
-                    android:layout_width="match_parent"
-                    android:layout_height="36dp" />
+                android:paddingHorizontal="@dimen/lv_cell_gap"
+                android:paddingTop="2dp">
 
                 <LinearLayout
+                    android:id="@+id/panelFocus"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="@dimen/space_4"
-                    android:orientation="horizontal">
+                    android:background="@drawable/bg_lv_sheet_fade"
+                    android:orientation="vertical"
+                    android:paddingHorizontal="@dimen/lv_sheet_pad_h"
+                    android:paddingTop="10dp"
+                    android:paddingBottom="@dimen/space_12"
+                    android:visibility="gone">
 
-                    <com.nikonlink.app.shared.ui.widget.ArcDialView
-                        android:id="@+id/dialFocus"
-                        android:layout_width="0dp"
-                        android:layout_height="120dp"
-                        android:layout_weight="1" />
+                    <com.nikonlink.app.shared.ui.widget.SegmentBar
+                        android:minHeight="@dimen/touch_target_primary"
+                        android:id="@+id/segAf"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="@dimen/space_4"
+                        android:orientation="horizontal">
+
+                        <com.nikonlink.app.shared.ui.widget.ArcDialView
+                            android:id="@+id/dialFocus"
+                            android:layout_width="0dp"
+                            android:layout_height="120dp"
+                            android:layout_weight="1" />
+
+                        <TextView
+                            android:id="@+id/tvDialValue"
+                            android:fontFeatureSettings="tnum"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_gravity="center_vertical"
+                            android:layout_marginStart="10dp"
+                            android:background="@drawable/bg_lv_value_box"
+                            android:gravity="center"
+                            android:paddingHorizontal="14dp"
+                            android:paddingVertical="6dp"
+                            android:text="0.50"
+                            android:textColor="@color/lv_accent"
+                            android:textSize="@dimen/font_title"
+                            android:textStyle="bold" />
+                    </LinearLayout>
 
                     <TextView
-                        android:id="@+id/tvDialValue"
-                        android:fontFeatureSettings="tnum"
-                        android:layout_width="wrap_content"
+                        android:id="@+id/tvFocusHint"
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_gravity="center_vertical"
-                        android:layout_marginStart="10dp"
-                        android:background="@drawable/bg_lv_value_box"
-                        android:gravity="center"
-                        android:paddingHorizontal="14dp"
-                        android:paddingVertical="6dp"
-                        android:text="0.50"
-                        android:textColor="@color/lv_accent"
-                        android:textSize="@dimen/font_title"
-                        android:textStyle="bold" />
-                </LinearLayout>
-
-                <TextView
-                    android:id="@+id/tvFocusHint"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
-                    android:ellipsize="end"
-                    android:maxLines="2"
-                    android:text="@string/tv_focus_hint_text"
-                    android:textColor="@color/lv_text_dim"
-                    android:textSize="@dimen/font_foot" />
-            </LinearLayout>
-
-            <LinearLayout
-                android:id="@+id/panelExposure"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:background="@drawable/bg_lv_sheet_fade"
-                android:orientation="vertical"
-                android:paddingHorizontal="@dimen/lv_sheet_pad_h"
-                android:paddingTop="10dp"
-                android:paddingBottom="@dimen/space_12"
-                android:visibility="gone">
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="@string/txt_快门速度"
-                        android:textColor="@color/lv_text_dim"
-                        android:textSize="@dimen/font_nav" />
-
-                    <TextView
-                        android:id="@+id/tvShutterCur"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
                         android:ellipsize="end"
-                        android:singleLine="true"
-                        android:text="--"
-                        android:textColor="@color/lv_text"
-                        android:textSize="@dimen/font_caption"
-                        android:textStyle="bold" />
-                </LinearLayout>
-
-                <com.nikonlink.app.shared.ui.widget.TickRulerView
-                    android:id="@+id/rulerShutter"
-                    android:layout_width="match_parent"
-                    android:layout_height="48dp" />
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="@string/txt_光圈"
-                        android:textColor="@color/lv_text_dim"
-                        android:textSize="@dimen/font_nav" />
-
-                    <TextView
-                        android:id="@+id/tvApertureCur"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:ellipsize="end"
-                        android:singleLine="true"
-                        android:text="--"
-                        android:textColor="@color/lv_text"
-                        android:textSize="@dimen/font_caption"
-                        android:textStyle="bold" />
-                </LinearLayout>
-
-                <com.nikonlink.app.shared.ui.widget.TickRulerView
-                    android:id="@+id/rulerAperture"
-                    android:layout_width="match_parent"
-                    android:layout_height="48dp" />
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="ISO"
-                        android:textColor="@color/lv_text_dim"
-                        android:textSize="@dimen/font_nav" />
-
-                    <TextView
-                        android:id="@+id/tvIsoCur"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:ellipsize="end"
-                        android:singleLine="true"
-                        android:text="--"
-                        android:textColor="@color/lv_text"
-                        android:textSize="@dimen/font_caption"
-                        android:textStyle="bold" />
-                </LinearLayout>
-
-                <com.nikonlink.app.shared.ui.widget.TickRulerView
-                    android:id="@+id/rulerIso"
-                    android:layout_width="match_parent"
-                    android:layout_height="48dp" />
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="@dimen/space_4"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="@string/txt_曝光补偿_e"
-                        android:textColor="@color/lv_text_dim"
-                        android:textSize="@dimen/font_nav" />
-
-                    <TextView
-                        android:id="@+id/tvEvCur"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:ellipsize="end"
-                        android:singleLine="true"
-                        android:text="--"
-                        android:textColor="@color/lv_text"
-                        android:textSize="@dimen/font_caption"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="@dimen/space_8"
-                        android:text="@string/txt_请通过相机机"
+                        android:maxLines="2"
+                        android:text="@string/tv_focus_hint_text"
                         android:textColor="@color/lv_text_dim"
                         android:textSize="@dimen/font_foot" />
                 </LinearLayout>
-            </LinearLayout>
-
-            <LinearLayout
-                android:id="@+id/panelWb"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:background="@drawable/bg_lv_sheet_fade"
-                android:orientation="vertical"
-                android:paddingHorizontal="@dimen/lv_sheet_pad_h"
-                android:paddingTop="10dp"
-                android:paddingBottom="@dimen/space_12"
-                android:visibility="gone">
 
                 <LinearLayout
+                    android:id="@+id/panelExposure"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
+                    android:background="@drawable/bg_lv_sheet_fade"
+                    android:orientation="vertical"
+                    android:paddingHorizontal="@dimen/lv_sheet_pad_h"
+                    android:paddingTop="10dp"
+                    android:paddingBottom="@dimen/space_12"
+                    android:visibility="gone">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="@string/txt_快门速度"
+                            android:textColor="@color/lv_text_dim"
+                            android:textSize="@dimen/font_nav" />
+
+                        <TextView
+                            android:id="@+id/tvShutterCur"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:singleLine="true"
+                            android:text="--"
+                            android:textColor="@color/lv_text"
+                            android:textSize="@dimen/liveview_control_text"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <com.nikonlink.app.shared.ui.widget.TickRulerView
+                        android:id="@+id/rulerShutter"
+                        android:layout_width="match_parent"
+                        android:layout_height="48dp" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="@string/txt_光圈"
+                            android:textColor="@color/lv_text_dim"
+                            android:textSize="@dimen/font_nav" />
+
+                        <TextView
+                            android:id="@+id/tvApertureCur"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:singleLine="true"
+                            android:text="--"
+                            android:textColor="@color/lv_text"
+                            android:textSize="@dimen/liveview_control_text"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <com.nikonlink.app.shared.ui.widget.TickRulerView
+                        android:id="@+id/rulerAperture"
+                        android:layout_width="match_parent"
+                        android:layout_height="48dp" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="ISO"
+                            android:textColor="@color/lv_text_dim"
+                            android:textSize="@dimen/font_nav" />
+
+                        <TextView
+                            android:id="@+id/tvIsoCur"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:singleLine="true"
+                            android:text="--"
+                            android:textColor="@color/lv_text"
+                            android:textSize="@dimen/liveview_control_text"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <com.nikonlink.app.shared.ui.widget.TickRulerView
+                        android:id="@+id/rulerIso"
+                        android:layout_width="match_parent"
+                        android:layout_height="48dp" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="@dimen/space_4"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="@string/txt_曝光补偿_e"
+                            android:textColor="@color/lv_text_dim"
+                            android:textSize="@dimen/font_nav" />
+
+                        <TextView
+                            android:id="@+id/tvEvCur"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:singleLine="true"
+                            android:text="--"
+                            android:textColor="@color/lv_text"
+                            android:textSize="@dimen/font_caption"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="@dimen/space_8"
+                            android:text="@string/txt_请通过相机机"
+                            android:textColor="@color/lv_text_dim"
+                            android:textSize="@dimen/font_foot" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/panelWb"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_lv_sheet_fade"
+                    android:orientation="vertical"
+                    android:paddingHorizontal="@dimen/lv_sheet_pad_h"
+                    android:paddingTop="10dp"
+                    android:paddingBottom="@dimen/space_12"
+                    android:visibility="gone">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="@string/txt_白平衡"
+                            android:textColor="@color/lv_text_dim"
+                            android:textSize="@dimen/font_nav" />
+
+                        <TextView
+                            android:id="@+id/tvWbCur"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:singleLine="true"
+                            android:text="--"
+                            android:textColor="@color/lv_text"
+                            android:textSize="@dimen/liveview_control_text"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <com.nikonlink.app.shared.ui.widget.TickRulerView
+                        android:id="@+id/rulerWb"
+                        android:layout_width="match_parent"
+                        android:layout_height="48dp" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/panelMetering"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_lv_sheet_fade"
+                    android:orientation="vertical"
+                    android:paddingHorizontal="@dimen/lv_sheet_pad_h"
+                    android:paddingTop="10dp"
+                    android:paddingBottom="@dimen/space_12"
+                    android:visibility="gone">
 
                     <TextView
-                        android:layout_width="0dp"
+                        android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="@string/txt_白平衡"
+                        android:layout_marginBottom="@dimen/space_8"
+                        android:text="@string/txt_测光模式"
                         android:textColor="@color/lv_text_dim"
                         android:textSize="@dimen/font_nav" />
 
-                    <TextView
-                        android:id="@+id/tvWbCur"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:ellipsize="end"
-                        android:singleLine="true"
-                        android:text="--"
-                        android:textColor="@color/lv_text"
-                        android:textSize="@dimen/font_caption"
-                        android:textStyle="bold" />
-                </LinearLayout>
-
-                <com.nikonlink.app.shared.ui.widget.TickRulerView
-                    android:id="@+id/rulerWb"
-                    android:layout_width="match_parent"
-                    android:layout_height="48dp" />
-            </LinearLayout>
-
-            <LinearLayout
-                android:id="@+id/panelMetering"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:background="@drawable/bg_lv_sheet_fade"
-                android:orientation="vertical"
-                android:paddingHorizontal="@dimen/lv_sheet_pad_h"
-                android:paddingTop="10dp"
-                android:paddingBottom="@dimen/space_12"
-                android:visibility="gone">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginBottom="@dimen/space_8"
-                    android:text="@string/txt_测光模式"
-                    android:textColor="@color/lv_text_dim"
-                    android:textSize="@dimen/font_nav" />
-
-                <com.nikonlink.app.shared.ui.widget.SegmentBar
-                    android:id="@+id/segMetering"
-                    android:layout_width="match_parent"
-                    android:layout_height="40dp" />
-            </LinearLayout>
-
-            <LinearLayout
-                android:id="@+id/panelOverlays"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:background="@drawable/bg_lv_sheet_fade"
-                android:orientation="vertical"
-                android:paddingHorizontal="@dimen/lv_sheet_pad_h"
-                android:paddingTop="10dp"
-                android:paddingBottom="@dimen/space_12"
-                android:visibility="gone">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="@string/txt_显示辅助"
-                    android:textColor="@color/lv_text_dim"
-                    android:textSize="@dimen/font_nav" />
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="horizontal">
-
-                    <com.nikonlink.app.shared.ui.widget.ToolItemView
-                        android:id="@+id/toolGrid"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        app:toolIcon="@drawable/ic_grid_toggle"
-                        app:toolLabel="网格" />
-
-                    <com.nikonlink.app.shared.ui.widget.ToolItemView
-                        android:id="@+id/toolLevel"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        app:toolIcon="@drawable/ic_level_lv"
-                        app:toolLabel="水平仪" />
-
-                    <com.nikonlink.app.shared.ui.widget.ToolItemView
-                        android:id="@+id/toolHistogram"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        app:toolIcon="@drawable/ic_histogram"
-                        app:toolLabel="直方图" />
+                    <com.nikonlink.app.shared.ui.widget.SegmentBar
+                        android:minHeight="@dimen/touch_target_primary"
+                        android:id="@+id/segMetering"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content" />
                 </LinearLayout>
 
                 <LinearLayout
+                    android:id="@+id/panelOverlays"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:orientation="horizontal">
-
-                    <com.nikonlink.app.shared.ui.widget.ToolItemView
-                        android:id="@+id/toolPseudo"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        app:toolIcon="@drawable/ic_pseudo_color"
-                        app:toolLabel="伪彩" />
-
-                    <com.nikonlink.app.shared.ui.widget.ToolItemView
-                        android:id="@+id/toolWaveform"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        app:toolIcon="@drawable/ic_waveform"
-                        app:toolLabel="波形" />
-
-                    <com.nikonlink.app.shared.ui.widget.ToolItemView
-                        android:id="@+id/toolDisp"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        app:toolIcon="@drawable/ic_lv_disp"
-                        app:toolLabel="DISP" />
-                </LinearLayout>
-
-                <!-- C1 第三个三列行：斑马纹 / 峰值对焦 / 安全框。
-                     ID 必须与 portrait 完全一致（tools/check_lv_layout_ids.py 会拦）。 -->
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="horizontal">
-
-                    <com.nikonlink.app.shared.ui.widget.ToolItemView
-                        android:id="@+id/toolZebra"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        app:toolIcon="@drawable/ic_zebra"
-                        app:toolLabel="斑马纹" />
-
-                    <com.nikonlink.app.shared.ui.widget.ToolItemView
-                        android:id="@+id/toolPeaking"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        app:toolIcon="@drawable/ic_peaking"
-                        app:toolLabel="峰值" />
-
-                    <com.nikonlink.app.shared.ui.widget.ToolItemView
-                        android:id="@+id/toolSafeArea"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        app:toolIcon="@drawable/ic_safe_area"
-                        app:toolLabel="安全框" />
-                </LinearLayout>
-            </LinearLayout>
-
-            <LinearLayout
-                android:id="@+id/panelMore"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:background="@drawable/bg_lv_sheet_fade"
-                android:orientation="vertical"
-                android:paddingHorizontal="@dimen/lv_sheet_pad_h"
-                android:paddingTop="10dp"
-                android:paddingBottom="@dimen/space_12"
-                android:visibility="gone">
-
-                <LinearLayout
-                    android:id="@+id/rowLvToggle"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginVertical="3dp"
-                    android:background="@drawable/bg_lv_chip"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal"
-                    android:padding="10dp">
-
-                    <ImageView
-                        android:id="@+id/ivLvToggleIcon"
-                        android:layout_width="20dp"
-                        android:layout_height="20dp"
-                        android:src="@drawable/ic_lv_play"
-                        android:importantForAccessibility="no"
-                        app:tint="@color/white" />
-
-                    <TextView
-                        android:id="@+id/tvLvToggleLabel"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="10dp"
-                        android:text="@string/tv_lv_toggle_label_text"
-                        android:textColor="@color/lv_text"
-                        android:textSize="@dimen/font_caption" />
-                </LinearLayout>
-
-                <LinearLayout
-                    android:id="@+id/rowZoomIn"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginVertical="3dp"
-                    android:background="@drawable/bg_lv_chip"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal"
-                    android:padding="10dp">
-
-                    <ImageView
-                        android:layout_width="20dp"
-                        android:layout_height="20dp"
-                        android:src="@drawable/ic_lv_zoom_in"
-                        android:importantForAccessibility="no"
-                        app:tint="@color/white" />
+                    android:background="@drawable/bg_lv_sheet_fade"
+                    android:orientation="vertical"
+                    android:paddingHorizontal="@dimen/lv_sheet_pad_h"
+                    android:paddingTop="10dp"
+                    android:paddingBottom="@dimen/space_12"
+                    android:visibility="gone">
 
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginStart="10dp"
-                        android:text="@string/txt_画面放大"
-                        android:textColor="@color/lv_text"
-                        android:textSize="@dimen/font_caption" />
+                        android:text="@string/txt_显示辅助"
+                        android:textColor="@color/lv_text_dim"
+                        android:textSize="@dimen/font_nav" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal">
+
+                        <com.nikonlink.app.shared.ui.widget.ToolItemView
+                            android:id="@+id/toolGrid"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            app:toolIcon="@drawable/ic_grid_toggle"
+                            app:toolLabel="网格" />
+
+                        <com.nikonlink.app.shared.ui.widget.ToolItemView
+                            android:id="@+id/toolLevel"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            app:toolIcon="@drawable/ic_level_lv"
+                            app:toolLabel="水平仪" />
+
+                        <com.nikonlink.app.shared.ui.widget.ToolItemView
+                            android:id="@+id/toolHistogram"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            app:toolIcon="@drawable/ic_histogram"
+                            app:toolLabel="直方图" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal">
+
+                        <com.nikonlink.app.shared.ui.widget.ToolItemView
+                            android:id="@+id/toolPseudo"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            app:toolIcon="@drawable/ic_pseudo_color"
+                            app:toolLabel="伪彩" />
+
+                        <com.nikonlink.app.shared.ui.widget.ToolItemView
+                            android:id="@+id/toolWaveform"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            app:toolIcon="@drawable/ic_waveform"
+                            app:toolLabel="波形" />
+
+                        <com.nikonlink.app.shared.ui.widget.ToolItemView
+                            android:id="@+id/toolDisp"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            app:toolIcon="@drawable/ic_lv_disp"
+                            app:toolLabel="@string/liveview_hide_controls" />
+                    </LinearLayout>
+
+                    <!-- C1 第三个三列行：斑马纹 / 峰值对焦 / 安全框。
+                         ID 必须与 portrait 完全一致（tools/check_lv_layout_ids.py 会拦）。 -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal">
+
+                        <com.nikonlink.app.shared.ui.widget.ToolItemView
+                            android:id="@+id/toolZebra"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            app:toolIcon="@drawable/ic_zebra"
+                            app:toolLabel="斑马纹" />
+
+                        <com.nikonlink.app.shared.ui.widget.ToolItemView
+                            android:id="@+id/toolPeaking"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            app:toolIcon="@drawable/ic_peaking"
+                            app:toolLabel="峰值" />
+
+                        <com.nikonlink.app.shared.ui.widget.ToolItemView
+                            android:id="@+id/toolSafeArea"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            app:toolIcon="@drawable/ic_safe_area"
+                            app:toolLabel="安全框" />
+                    </LinearLayout>
                 </LinearLayout>
 
                 <LinearLayout
-                    android:id="@+id/rowZoomOut"
+                    android:id="@+id/panelMore"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginVertical="3dp"
-                    android:background="@drawable/bg_lv_chip"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal"
-                    android:padding="10dp">
+                    android:background="@drawable/bg_lv_sheet_fade"
+                    android:orientation="vertical"
+                    android:paddingHorizontal="@dimen/lv_sheet_pad_h"
+                    android:paddingTop="10dp"
+                    android:paddingBottom="@dimen/space_12"
+                    android:visibility="gone">
 
-                    <ImageView
-                        android:layout_width="20dp"
-                        android:layout_height="20dp"
-                        android:src="@drawable/ic_lv_zoom_out"
-                        android:importantForAccessibility="no"
-                        app:tint="@color/white" />
-
-                    <TextView
-                        android:layout_width="wrap_content"
+                    <LinearLayout
+                        android:focusable="true"
+                        android:minHeight="@dimen/touch_target_min"
+                        android:id="@+id/rowLvToggle"
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginStart="10dp"
-                        android:text="@string/txt_画面缩小"
-                        android:textColor="@color/lv_text"
-                        android:textSize="@dimen/font_caption" />
-                </LinearLayout>
+                        android:layout_marginVertical="3dp"
+                        android:background="@drawable/bg_lv_chip"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:padding="10dp">
 
-                <LinearLayout
-                    android:id="@+id/rowZoomReset"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginVertical="3dp"
-                    android:background="@drawable/bg_lv_chip"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal"
-                    android:padding="10dp">
+                        <ImageView
+                            android:id="@+id/ivLvToggleIcon"
+                            android:layout_width="20dp"
+                            android:layout_height="20dp"
+                            android:src="@drawable/ic_lv_play"
+                            android:importantForAccessibility="no"
+                            app:tint="@color/white" />
 
-                    <ImageView
-                        android:layout_width="20dp"
-                        android:layout_height="20dp"
-                        android:src="@drawable/ic_lv_reset"
-                        android:importantForAccessibility="no"
-                        app:tint="@color/white" />
+                        <TextView
+                            android:id="@+id/tvLvToggleLabel"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="10dp"
+                            android:text="@string/tv_lv_toggle_label_text"
+                            android:textColor="@color/lv_text"
+                            android:textSize="@dimen/font_caption" />
+                    </LinearLayout>
 
-                    <TextView
-                        android:layout_width="wrap_content"
+                    <LinearLayout
+                        android:focusable="true"
+                        android:minHeight="@dimen/touch_target_min"
+                        android:id="@+id/rowZoomIn"
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginStart="10dp"
-                        android:text="@string/txt_重置缩放"
-                        android:textColor="@color/lv_text"
-                        android:textSize="@dimen/font_caption" />
+                        android:layout_marginVertical="3dp"
+                        android:background="@drawable/bg_lv_chip"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:padding="10dp">
+
+                        <ImageView
+                            android:layout_width="20dp"
+                            android:layout_height="20dp"
+                            android:src="@drawable/ic_lv_zoom_in"
+                            android:importantForAccessibility="no"
+                            app:tint="@color/white" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="10dp"
+                            android:text="@string/txt_画面放大"
+                            android:textColor="@color/lv_text"
+                            android:textSize="@dimen/font_caption" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:focusable="true"
+                        android:minHeight="@dimen/touch_target_min"
+                        android:id="@+id/rowZoomOut"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginVertical="3dp"
+                        android:background="@drawable/bg_lv_chip"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:padding="10dp">
+
+                        <ImageView
+                            android:layout_width="20dp"
+                            android:layout_height="20dp"
+                            android:src="@drawable/ic_lv_zoom_out"
+                            android:importantForAccessibility="no"
+                            app:tint="@color/white" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="10dp"
+                            android:text="@string/txt_画面缩小"
+                            android:textColor="@color/lv_text"
+                            android:textSize="@dimen/font_caption" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:focusable="true"
+                        android:minHeight="@dimen/touch_target_min"
+                        android:id="@+id/rowZoomReset"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginVertical="3dp"
+                        android:background="@drawable/bg_lv_chip"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:padding="10dp">
+
+                        <ImageView
+                            android:layout_width="20dp"
+                            android:layout_height="20dp"
+                            android:src="@drawable/ic_lv_reset"
+                            android:importantForAccessibility="no"
+                            app:tint="@color/white" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="10dp"
+                            android:text="@string/txt_重置缩放"
+                            android:textColor="@color/lv_text"
+                            android:textSize="@dimen/font_caption" />
+                    </LinearLayout>
                 </LinearLayout>
-            </LinearLayout>
-        </FrameLayout>
+            </FrameLayout>
+        </ScrollView>
 
         <!-- 快门行：不再自带背景，压在同一层渐变上 -->
+        <TextView
+            android:id="@+id/liveviewClosePanel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:minHeight="@dimen/touch_target_min"
+            android:gravity="center"
+            android:focusable="true"
+            android:background="@drawable/bg_lv_chip"
+            android:text="@string/liveview_close_panel"
+            android:textColor="@color/lv_text"
+            android:textSize="@dimen/liveview_control_text"
+            android:visibility="gone" />
+
         <LinearLayout
             android:id="@+id/shutterRow"
             android:layout_width="match_parent"
@@ -989,28 +1074,32 @@
                 android:layout_weight="1">
 
                 <ImageView
+                    android:focusable="true"
                     android:id="@+id/btnAlbum"
-                    android:layout_width="36dp"
-                    android:layout_height="36dp"
+                    android:layout_width="@dimen/touch_target_min"
+                    android:layout_height="@dimen/touch_target_min"
                     android:layout_gravity="center"
                     android:background="@drawable/bg_lv_thumb"
                     android:contentDescription="相册"
-                    android:padding="@dimen/space_8"
+                    android:padding="@dimen/space_12"
                     android:src="@drawable/ic_nav_album"
                     app:tint="@color/white" />
             </FrameLayout>
 
             <FrameLayout
+                android:clickable="true"
+                android:focusable="true"
                 android:id="@+id/btnShutter"
-                android:layout_width="60dp"
-                android:layout_height="60dp"
+                android:layout_width="@dimen/lv_shutter"
+                android:layout_height="@dimen/lv_shutter"
                 android:background="@drawable/bg_lv_shutter_ring"
                 android:contentDescription="拍照">
 
                 <View
+                    android:importantForAccessibility="no"
                     android:id="@+id/shutterInner"
-                    android:layout_width="46dp"
-                    android:layout_height="46dp"
+                    android:layout_width="@dimen/lv_shutter_inner"
+                    android:layout_height="@dimen/lv_shutter_inner"
                     android:layout_gravity="center"
                     android:background="@drawable/bg_lv_shutter_inner" />
             </FrameLayout>
@@ -1021,13 +1110,14 @@
                 android:layout_weight="1">
 
                 <ImageView
+                    android:focusable="true"
                     android:id="@+id/btnRotate"
-                    android:layout_width="32dp"
-                    android:layout_height="32dp"
+                    android:layout_width="@dimen/touch_target_min"
+                    android:layout_height="@dimen/touch_target_min"
                     android:layout_gravity="center"
                     android:background="@drawable/bg_lv_chip"
                     android:contentDescription="切换横竖屏"
-                    android:padding="7dp"
+                    android:padding="@dimen/space_12"
                     android:src="@drawable/ic_rotate_lv"
                     app:tint="@color/white" />
             </FrameLayout>

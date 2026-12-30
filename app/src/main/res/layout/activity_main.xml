@@ -39,7 +39,7 @@
             android:background="@color/divider" />
     </LinearLayout>
 
-    <!-- 底部导航 dock：覆盖层，四周内缩由代码给（玻璃态）；经典外观下通栏贴底 -->
+    <!-- 窄窗口贴底，宽窗口竖排在起始侧，由 MainActivity 计算安全边距。 -->
     <LinearLayout
         android:id="@+id/bottomBar"
         android:layout_width="match_parent"
@@ -60,7 +60,7 @@
                 android:id="@+id/iconDashboard"
                 android:layout_width="22dp"
                 android:layout_height="22dp"
-                android:contentDescription="设备"
+                android:importantForAccessibility="no"
                 android:src="@drawable/ic_nav_home" />
 
             <TextView
@@ -68,10 +68,11 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
+                android:importantForAccessibility="no"
                 android:maxLines="1"
                 android:text="@string/label_dashboard_text"
                 android:textColor="@color/nav_inactive_icon"
-                android:textSize="@dimen/font_foot" />
+                android:textSize="@dimen/font_nav" />
         </LinearLayout>
 
         <LinearLayout
@@ -86,7 +87,7 @@
                 android:id="@+id/iconTransfer"
                 android:layout_width="22dp"
                 android:layout_height="22dp"
-                android:contentDescription="相机照片"
+                android:importantForAccessibility="no"
                 android:src="@drawable/ic_nav_album" />
 
             <TextView
@@ -94,10 +95,11 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
+                android:importantForAccessibility="no"
                 android:maxLines="1"
                 android:text="@string/label_transfer_text"
                 android:textColor="@color/nav_inactive_icon"
-                android:textSize="@dimen/font_foot" />
+                android:textSize="@dimen/font_nav" />
         </LinearLayout>
 
         <LinearLayout
@@ -112,7 +114,7 @@
                 android:id="@+id/iconRemote"
                 android:layout_width="22dp"
                 android:layout_height="22dp"
-                android:contentDescription="拍摄"
+                android:importantForAccessibility="no"
                 android:src="@drawable/ic_nav_camera" />
 
             <TextView
@@ -120,10 +122,11 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
+                android:importantForAccessibility="no"
                 android:maxLines="1"
                 android:text="@string/label_remote_text"
                 android:textColor="@color/nav_inactive_icon"
-                android:textSize="@dimen/font_foot" />
+                android:textSize="@dimen/font_nav" />
         </LinearLayout>
 
         <LinearLayout
@@ -138,7 +141,7 @@
                 android:id="@+id/iconSettings"
                 android:layout_width="22dp"
                 android:layout_height="22dp"
-                android:contentDescription="设置"
+                android:importantForAccessibility="no"
                 android:src="@drawable/ic_nav_settings" />
 
             <TextView
@@ -146,10 +149,11 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
+                android:importantForAccessibility="no"
                 android:maxLines="1"
                 android:text="@string/label_settings_text"
                 android:textColor="@color/nav_inactive_icon"
-                android:textSize="@dimen/font_foot" />
+                android:textSize="@dimen/font_nav" />
         </LinearLayout>
     </LinearLayout>
 

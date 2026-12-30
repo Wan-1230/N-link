@@ -19,6 +19,8 @@ object UiFlags {
     /** 经典外观（总闸）：开启 = 整个玻璃子系统失效，回到 v2.2 观感 */
     const val CLASSIC = "ui_classic"
 
+    const val SENIOR_MODE = "ui_senior_mode"
+
     /** 降低透明度：保留层级（rim / 圆角 / 阴影），但 tint 不透明、模糊全关 */
     const val REDUCE_TRANSPARENCY = "ui_reduce_transparency"
 
@@ -141,6 +143,7 @@ object UiFlags {
 
     private val DEFAULTS = mapOf(
         CLASSIC to false,
+        SENIOR_MODE to false,
         REDUCE_TRANSPARENCY to false,
         BLUR to true,
         MOTION to true,
@@ -201,11 +204,15 @@ object UiFlags {
     private fun get(c: Context, key: String): Boolean =
         prefs(c).getBoolean(key, DEFAULTS[key] ?: true)
 
+    fun seniorMode(c: Context): Boolean = get(c, SENIOR_MODE)
+
+    fun prefersReducedTransparency(c: Context): Boolean = get(c, REDUCE_TRANSPARENCY)
+
     /** 玻璃总开关：经典外观关闭时才生效 */
     fun glassEnabled(c: Context): Boolean = !get(c, CLASSIC)
 
     /**
-     * 降低透明度 = 用户开关 **或** 系统「高对比度文字」。
+     * 长辈模式和系统高对比度文字都临时启用降低透明度，保留原偏好。
      *
      * PRD §9.4 的自动触发（原 C3 偏离）现在能做了，而且不用反射：
      * `AccessibilityManager.isHighTextContrastEnabled()` 确实不在公开 stub 里，
@@ -214,7 +221,7 @@ object UiFlags {
      * 读一次不贵，但不能进绘制路径，所以走缓存 + [watchSystemHighContrast] 失效。
      */
     fun reduceTransparency(c: Context): Boolean =
-        get(c, REDUCE_TRANSPARENCY) || systemHighContrast(c)
+        prefersReducedTransparency(c) || seniorMode(c) || systemHighContrast(c)
 
     /** 系统高对比度文字设置项（API 34 起有公开常量，同名串在更早版本也能读到） */
     private const val HIGH_CONTRAST_KEY = "accessibility_high_text_contrast_enabled"
@@ -296,7 +303,7 @@ object UiFlags {
      * 无障碍设置被这套 UI 无视了。这里补读 `animator_duration_scale`。
      */
     fun motionEnabled(c: Context): Boolean =
-        glassEnabled(c) && get(c, MOTION) && !systemAnimationsOff(c)
+        glassEnabled(c) && pressMotionEnabled(c)
 
     /**
      * 视修复 T1：按压反馈专用的动效判定 —— 与 [motionEnabled] 的唯一区别是
@@ -304,7 +311,7 @@ object UiFlags {
      * 反馈语义而不是玻璃材质。App 动效开关 + 系统「移除动画」两项照常生效。
      */
     fun pressMotionEnabled(c: Context): Boolean =
-        get(c, MOTION) && !systemAnimationsOff(c)
+        get(c, MOTION) && !seniorMode(c) && !systemAnimationsOff(c)
 
     /** 系统「动画程序时长缩放」设置项；0 = 用户关闭了动画 */
     private const val ANIM_SCALE_KEY = "animator_duration_scale"

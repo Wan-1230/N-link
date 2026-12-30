@@ -4,6 +4,7 @@ import com.nikonlink.app.shared.ui.ControlStates
 import com.nikonlink.app.shared.ui.NlFeedback
 import android.Manifest
 import android.content.Intent
+import android.content.res.Configuration
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
@@ -17,11 +18,15 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.ImageView
+import android.widget.GridLayout
 import android.widget.LinearLayout
 import androidx.appcompat.app.AlertDialog
 import androidx.core.content.ContextCompat
 import android.content.res.ColorStateList
 import androidx.core.view.doOnLayout
+import androidx.core.view.AccessibilityDelegateCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.lifecycleScope
@@ -29,9 +34,9 @@ import com.nikonlink.app.shared.ui.glass.DepthLift
 import com.nikonlink.app.shared.ui.glass.DockInset
 import com.nikonlink.app.shared.ui.glass.GlassChrome
 import com.nikonlink.app.shared.ui.glass.GlassInsetAware
-import com.nikonlink.app.shared.ui.glass.GlassMotion
 import com.nikonlink.app.shared.ui.glass.GlassTopBar
 import com.nikonlink.app.shared.ui.glass.NlGlass
+import com.nikonlink.app.shared.ui.glass.GlassTokens
 import com.nikonlink.app.shared.ui.glass.UiFlags
 import com.nikonlink.app.shared.ui.glass.renderChipBackground
 import com.nikonlink.app.MainActivity
@@ -110,7 +115,6 @@ class DashboardFragment : Fragment(), GlassInsetAware {
     /** AP 状态/事件的短文案（renderStatusLine 的 AP 分支数据源）。 */
     private var apStatusText = ""
     private var currentMode = ConnectMode.WIFI_AP
-    private var modeTabWidth = 0
 
     /** 取消连接后的短暂反馈窗：压住异步状态/扫描回写，避免「已取消」被立刻覆盖 */
     private var cancelFeedbackUntil = 0L
@@ -124,8 +128,6 @@ class DashboardFragment : Fragment(), GlassInsetAware {
      */
     private var staArch = AppSettings.STA_ARCH_PTP
 
-    /** 首帧落位不平移（同相册页 tabIndicatorInitialized 的用意） */
-    private var staArchInitialized = false
     /** USB 链路激活标记：USB 模式下卡片展示 USB 信息而非 WiFi 频段 */
     private var usbActive = false
 
@@ -134,6 +136,22 @@ class DashboardFragment : Fragment(), GlassInsetAware {
 
     private val modePanels: List<View>
         get() = listOf(binding.panelWifiAp.root, binding.panelWifiSta.root, binding.panelUsb.root)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        currentMode = ConnectMode.values().firstOrNull {
+            it.name == savedInstanceState?.getString("dashboard_mode")
+        } ?: currentMode
+        detailExpanded = savedInstanceState?.getBoolean("dashboard_detail_expanded") ?: detailExpanded
+        staAutoConnectArmed = savedInstanceState?.getBoolean("dashboard_sta_auto_connect") ?: staAutoConnectArmed
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("dashboard_mode", currentMode.name)
+        outState.putBoolean("dashboard_detail_expanded", detailExpanded)
+        outState.putBoolean("dashboard_sta_auto_connect", staAutoConnectArmed)
+        super.onSaveInstanceState(outState)
+    }
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
         _binding = FragmentDashboardBinding.inflate(inflater, container, false)
@@ -157,7 +175,172 @@ class DashboardFragment : Fragment(), GlassInsetAware {
         setupRecentToggle()
         setupCancelConnect()
         setupStaArch()
+        setupAdaptiveDashboard()
+        setupDashboardAccessibility()
         paramsViewModel.readAll()
+    }
+
+    /** 使用 Fragment 实际宽度，Activity 的侧栏和多窗口占用已体现在测量结果中。 */
+    private fun setupAdaptiveDashboard() {
+        binding.dashboardColumns.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            applyDashboardColumns()
+        }
+        binding.dashboardColumns.doOnLayout { applyDashboardColumns() }
+        setupWrappingRow(binding.actionContainer, 220)
+        setupWrappingRow(binding.panelWifiSta.staArchTabs, 180)
+        setupWrappingRow(binding.panelWifiSta.staModeRow, 170)
+        binding.parameterGrid.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            applyParameterColumns()
+        }
+        binding.parameterGrid.doOnLayout { applyParameterColumns() }
+        binding.topChrome.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+            if (_binding != null && bottom - top != oldBottom - oldTop) {
+                GlassChrome.apply(binding.topChrome, binding.scrollContent)
+            }
+        }
+    }
+
+    private fun applyDashboardColumns() {
+        if (_binding == null || binding.dashboardColumns.width == 0) return
+        val fontScale = resources.configuration.fontScale.coerceAtLeast(1f)
+        val largeText = fontScale >= GlassTokens.LARGE_FONT_SCALE
+        val minimumColumn = dp(if (largeText) 320 else 300) * fontScale
+        val gap = dp(24)
+        val wide = binding.dashboardColumns.width >= minimumColumn * 2 + gap
+        val orientation = if (wide) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        val columnWidth = if (wide) 0 else ViewGroup.LayoutParams.MATCH_PARENT
+        if (binding.dashboardColumns.orientation == orientation &&
+            binding.statusColumn.layoutParams.width == columnWidth
+        ) return
+        binding.dashboardColumns.orientation = orientation
+        binding.connectionColumn.layoutParams = LinearLayout.LayoutParams(
+            if (wide) 0 else ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            if (wide) 1f else 0f
+        )
+        binding.statusColumn.layoutParams = LinearLayout.LayoutParams(
+            if (wide) 0 else ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            if (wide) 1f else 0f
+        ).apply {
+            marginStart = if (wide) gap else 0
+            topMargin = if (wide) 0 else dp(16)
+        }
+    }
+
+    private fun setupWrappingRow(row: LinearLayout, minimumCellWidthDp: Int) {
+        row.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            reflowWrappingRow(row, minimumCellWidthDp)
+        }
+        row.doOnLayout { reflowWrappingRow(row, minimumCellWidthDp) }
+    }
+
+    private fun reflowWrappingRow(row: LinearLayout, minimumCellWidthDp: Int) {
+        if (_binding == null || row.width == 0) return
+        val availableWidth = row.width - row.paddingLeft - row.paddingRight
+        val stacked = availableWidth < dp(minimumCellWidthDp) *
+            resources.configuration.fontScale.coerceAtLeast(1f) * 2
+        val orientation = if (stacked) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+        if (row.orientation == orientation && row.tag == stacked) return
+        row.tag = stacked
+        row.orientation = orientation
+        var hasPrevious = false
+        for (index in 0 until row.childCount) {
+            val child = row.getChildAt(index)
+            child.layoutParams = LinearLayout.LayoutParams(
+                if (stacked) ViewGroup.LayoutParams.MATCH_PARENT else 0,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                if (stacked) 0f else 1f
+            ).apply {
+                marginStart = if (!stacked && hasPrevious) dp(8) else 0
+                topMargin = if (stacked && hasPrevious) dp(8) else 0
+            }
+            if (child.visibility != View.GONE) hasPrevious = true
+        }
+    }
+
+    private fun applyParameterColumns() {
+        if (_binding == null || binding.parameterGrid.width == 0) return
+        val grid = binding.parameterGrid
+        val columns = if (grid.width >= dp(400) * resources.configuration.fontScale.coerceAtLeast(1f)) 2 else 1
+        if (grid.tag == columns) return
+        grid.tag = columns
+        // 先清掉旧的自动行列位置，才能安全地从两列缩为一列。
+        for (index in 0 until grid.childCount) {
+            grid.getChildAt(index).layoutParams = GridLayout.LayoutParams()
+        }
+        grid.columnCount = columns
+        for (index in 0 until grid.childCount) {
+            grid.getChildAt(index).layoutParams = GridLayout.LayoutParams(
+                GridLayout.spec(index / columns),
+                GridLayout.spec(index % columns, 1f)
+            ).apply {
+                width = 0
+                height = ViewGroup.LayoutParams.WRAP_CONTENT
+                setGravity(android.view.Gravity.FILL_HORIZONTAL)
+                marginStart = if (index % columns > 0) dp(6) else 0
+                marginEnd = if (index % columns < columns - 1) dp(6) else 0
+                bottomMargin = dp(12)
+            }
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (_binding == null) return
+        binding.dashboardColumns.requestLayout()
+        binding.actionContainer.requestLayout()
+        binding.parameterGrid.requestLayout()
+        applyDashboardColumns()
+        applyParameterColumns()
+        reflowWrappingRow(binding.actionContainer, 220)
+        reflowWrappingRow(binding.panelWifiSta.staArchTabs, 180)
+        reflowWrappingRow(binding.panelWifiSta.staModeRow, 170)
+    }
+
+    private fun setupDashboardAccessibility() {
+        val tabs = modeTabsViews + listOf(
+            binding.panelWifiSta.tabStaArchPtp,
+            binding.panelWifiSta.tabStaArchFtp,
+            binding.panelWifiSta.chipStaSameWifi,
+            binding.panelWifiSta.chipStaHotspot
+        )
+        (tabs + binding.btnSettingsIcon).forEach { view ->
+            view.isFocusable = true
+            ViewCompat.setAccessibilityDelegate(view, object : AccessibilityDelegateCompat() {
+                override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfoCompat) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    info.className = android.widget.Button::class.java.name
+                }
+            })
+        }
+        ViewCompat.addAccessibilityAction(binding.scrollContent, getString(R.string.dashboard_refresh_state)) { _, _ ->
+            paramsViewModel.readAll()
+            true
+        }
+        // 卡片的触摸快捷重连与主连接按钮共用入口，读屏逐项访问卡片内的状态和操作。
+        binding.cardDevice.root.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        configureExpandableHeader(binding.rowDetailHeader, detailExpanded)
+    }
+
+    private fun configureExpandableHeader(header: View, expanded: Boolean) {
+        header.isFocusable = true
+        ViewCompat.setScreenReaderFocusable(header, true)
+        ViewCompat.setStateDescription(header, getString(
+            if (expanded) R.string.dashboard_expanded else R.string.dashboard_collapsed
+        ))
+        ViewCompat.setAccessibilityDelegate(header, object : AccessibilityDelegateCompat() {
+            override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfoCompat) {
+                super.onInitializeAccessibilityNodeInfo(host, info)
+                info.className = android.widget.Button::class.java.name
+            }
+        })
+        ViewCompat.replaceAccessibilityAction(
+            header,
+            AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CLICK,
+            getString(if (expanded) R.string.dashboard_collapse_action else R.string.dashboard_expand_action),
+            null
+        )
     }
 
     // ---------------- v1.3.2：STA 扫描/连接所需的运行时权限 ----------------
@@ -255,7 +438,7 @@ class DashboardFragment : Fragment(), GlassInsetAware {
 
                     // 已连接 → 显示断开按钮；否则显示连接按钮
                     val connected = state == ConnectionState.FULLY_CONNECTED ||
-                            state == ConnectionState.BLE_CONNECTED
+                            (state == ConnectionState.BLE_CONNECTED && viewModel.isBleConnected())
                     binding.cardDevice.btnConnect.visibility = View.GONE
                     binding.cardDevice.btnDisconnect.visibility = if (connected) View.VISIBLE else View.GONE
                 }
@@ -368,9 +551,7 @@ class DashboardFragment : Fragment(), GlassInsetAware {
                     devices,
                     staArch
                 )
-                if (devices.isNotEmpty()) {
-                    binding.cardDevice.tvStatusMessage.text = "发现 ${devices.size} 个 WiFi 相机"
-                }
+                renderStatusLine()
                 // 视修复 D（STA 单按钮）：自动搜索命中即自动接续首个候选 ——
                 // 扫描不再是用户要按的第二颗按钮，而是「连接相机」的内嵌一步
                 if (staAutoConnectArmed && devices.isNotEmpty()) {
@@ -384,11 +565,11 @@ class DashboardFragment : Fragment(), GlassInsetAware {
             viewModel.isWifiScanning.collect { scanning ->
                 // FR-38 后扫描按钮已从三个页签移除（连接即自动搜索）；
                 // 扫描状态仍要在状态行可见
-                if (!scanning && wifiDevices.isEmpty() && staAutoConnectArmed.not() &&
-                    System.currentTimeMillis() >= cancelFeedbackUntil
-                ) {
-                    binding.cardDevice.tvStatusMessage.text = "未发现 WiFi 相机"
+                if (!scanning) {
+                    if (viewModel.wifiDeviceList.value.isEmpty()) staAutoConnectArmed = false
+                    renderWifiCandidates(binding.staCandidateList, viewModel.wifiDeviceList.value, staArch)
                 }
+                renderStatusLine()
                 updateCancelConnectVisibility()
             }
         }
@@ -671,7 +852,7 @@ class DashboardFragment : Fragment(), GlassInsetAware {
                 tv.visibility = View.VISIBLE
                 tv.text = "相机未接受本次连接：注册已经通过，多半是相机还没停在 STA 等待画面。\n" +
                         "请在相机菜单进入「WiFi 连接（STA mode）」，连上网络后停在等待画面，" +
-                        "再点「连接相机」自动搜索，或点同一行的「手动输入相机 IP」。"
+                        "再点「连接相机」自动搜索，或点「手动输入相机 IP」。"
             }
         }
     }
@@ -765,6 +946,16 @@ class DashboardFragment : Fragment(), GlassInsetAware {
 
             System.currentTimeMillis() < cancelFeedbackUntil -> "已取消连接"
 
+            currentMode == ConnectMode.WIFI_STA && staArch != AppSettings.STA_ARCH_FTP &&
+                viewModel.connectionState.value == ConnectionState.DISCONNECTED -> when {
+                viewModel.isWifiScanning.value -> "正在搜索相机…"
+                viewModel.wifiDeviceList.value.isNotEmpty() ->
+                    "发现 ${viewModel.wifiDeviceList.value.size} 个 WiFi 相机"
+                viewModel.wifiScanError.value != null -> viewModel.wifiScanError.value.orEmpty()
+                viewModel.wifiScanStats.value != null -> "未发现 WiFi 相机"
+                else -> viewModel.statusMessage.value
+            }
+
             else -> viewModel.statusMessage.value
         }
         binding.cardDevice.tvStatusMessage.text = text.ifBlank { "未连接" }
@@ -777,7 +968,7 @@ class DashboardFragment : Fragment(), GlassInsetAware {
     private fun hasConnectedCamera(): Boolean =
         viewModel.usbState.value == UsbConnectionState.CONNECTED ||
             viewModel.connectionState.value == ConnectionState.FULLY_CONNECTED ||
-            viewModel.connectionState.value == ConnectionState.BLE_CONNECTED ||
+            (viewModel.connectionState.value == ConnectionState.BLE_CONNECTED && viewModel.isBleConnected()) ||
             viewModel.apState.value is com.camerakit.api.CameraState.Connected
 
     /**
@@ -846,7 +1037,7 @@ class DashboardFragment : Fragment(), GlassInsetAware {
 
         // 点击设备卡片快速重连
         binding.cardDevice.root.setOnClickListener {
-            if (viewModel.connectionState.value == ConnectionState.DISCONNECTED) {
+            if (!hasConnectedCamera() && viewModel.connectionState.value == ConnectionState.DISCONNECTED) {
                 connectForCurrentMode()
             }
         }
@@ -869,13 +1060,18 @@ class DashboardFragment : Fragment(), GlassInsetAware {
         binding.cardTileShutter.pressEffect()
 
         // 相机详情折叠组（展开/收起 + 箭头旋转动画）
+        binding.layoutDetail.visibility = if (detailExpanded) View.VISIBLE else View.GONE
+        binding.iconDetailChevron.rotation = if (detailExpanded) 180f else 0f
         binding.rowDetailHeader.setOnClickListener {
             detailExpanded = !detailExpanded
             binding.layoutDetail.visibility = if (detailExpanded) View.VISIBLE else View.GONE
-            binding.iconDetailChevron.animate()
-                .rotation(if (detailExpanded) 180f else 0f)
-                .setDuration(Motion.BASE)
-                .start()
+            configureExpandableHeader(binding.rowDetailHeader, detailExpanded)
+            val rotation = if (detailExpanded) 180f else 0f
+            if (UiFlags.pressMotionEnabled(requireContext())) {
+                binding.iconDetailChevron.animate().rotation(rotation).setDuration(Motion.BASE).start()
+            } else {
+                binding.iconDetailChevron.rotation = rotation
+            }
         }
     }
 
@@ -889,15 +1085,7 @@ class DashboardFragment : Fragment(), GlassInsetAware {
         binding.tabUsb.pressEffect()
         binding.tabUsb.setOnClickListener { selectMode(ConnectMode.USB) }
 
-        binding.modeTabContainer.doOnLayout {
-            modeTabWidth = binding.modeTabs.width / 3
-            if (modeTabWidth > 0) {
-                binding.modeTabIndicator.layoutParams = binding.modeTabIndicator.layoutParams.apply {
-                    width = modeTabWidth
-                }
-                updateModeTabs(animate = false)
-            }
-        }
+        updateModeTabs()
         updateModePanels()
         setupStaSubModes()
     }
@@ -916,6 +1104,8 @@ class DashboardFragment : Fragment(), GlassInsetAware {
         fun render() {
             val hotspot = viewModel.settings.staSubMode ==
                 com.nikonlink.app.shared.common.AppSettings.STA_MODE_PHONE_HOTSPOT
+            chipSame.isSelected = !hotspot
+            chipHotspot.isSelected = hotspot
             chipSame.renderChipBackground(!hotspot)
             chipSame.setTextColor(
                 ContextCompat.getColor(requireContext(), if (!hotspot) R.color.on_primary else R.color.text_primary)
@@ -964,12 +1154,11 @@ class DashboardFragment : Fragment(), GlassInsetAware {
     //
     // 需求要点与实现对应：
     //  · 入口统一 → 同一个 WiFi STA 页签，顶部药丸分段控件切架构，不新增页面/路由
-    //  · 切换控件 → staArchPill（FrameLayout + 指示器 View + 等宽 TextView 行），
-    //    原型与相册页 albumTabPill 一致：选中 = 黑底白字加粗 + 指示器滑动
+    //  · 切换控件按可用宽度排列，选中项使用高对比背景、加粗与读屏选中态。
     //  · 教程随动 → tvStaGuide（架构 A）与 tvFtpGuide（架构 B）各一份，切换即换
     //  · 状态隔离 → 架构 B 的状态全在 FtpPushServer 自己的 StateFlow 里；
     //    切走时停服务器 + 停扫描，不留"看不见却在跑"的中间态
-    //  · 规范一致 → 复用 bg_chip / bg_chip_selected / GlassMotion.slidePill /
+    //  · 规范一致 → 复用 bg_chip / bg_chip_selected /
     //    NlButton.* 与 page_margin，不引入新框架
 
     private fun setupStaArch() {
@@ -1001,7 +1190,7 @@ class DashboardFragment : Fragment(), GlassInsetAware {
             viewModel.ftpReceived.collect { renderFtpUi() }
         }
 
-        renderStaArch(animate = false)
+        renderStaArch()
     }
 
     private fun selectStaArch(arch: String) {
@@ -1011,6 +1200,7 @@ class DashboardFragment : Fragment(), GlassInsetAware {
         viewModel.settings.staArchitecture = arch
 
         if (arch == AppSettings.STA_ARCH_FTP) {
+            staAutoConnectArmed = false
             // 进 FTP 架构：把架构 A 独有的在途状态收干净（扫描结果与轮询不属于这里）
             viewModel.stopScan()
         } else if (leavingFtp) {
@@ -1018,38 +1208,12 @@ class DashboardFragment : Fragment(), GlassInsetAware {
             // 所以在途推送会被中断 —— 教程里写明了这一点，不做静默保留。
             viewModel.stopFtpServer()
         }
-        renderStaArch(animate = true)
+        renderStaArch()
     }
 
-    private fun renderStaArch(animate: Boolean) {
+    private fun renderStaArch() {
         if (_binding == null) return
         val isFtp = staArch == AppSettings.STA_ARCH_FTP
-
-        // 指示器宽度 = 行宽 / 段数。Fragment 初始 hidden（GONE 不参与布局）时宽度为 0，
-        // 所以做有限次重试（同相册页 applyIndicator 的处理）。
-        val row = binding.panelWifiSta.staArchPill
-        fun applyIndicator(retries: Int) {
-            if (_binding == null) return
-            val rowWidth = row.width - row.paddingLeft - row.paddingRight
-            if (rowWidth <= 0) {
-                if (retries > 0) {
-                    binding.panelWifiSta.staArchIndicator.postDelayed({ applyIndicator(retries - 1) }, 64)
-                }
-                return
-            }
-            val segWidth = rowWidth / 2
-            if (binding.panelWifiSta.staArchIndicator.layoutParams.width != segWidth) {
-                binding.panelWifiSta.staArchIndicator.layoutParams.width = segWidth
-                binding.panelWifiSta.staArchIndicator.requestLayout()
-            }
-            GlassMotion.slidePill(
-                binding.panelWifiSta.staArchIndicator,
-                (if (isFtp) 1 else 0) * segWidth.toFloat(),
-                animated = staArchInitialized && animate,
-            )
-            staArchInitialized = true
-        }
-        applyIndicator(8)
 
         fun styleTab(tab: android.widget.TextView, selected: Boolean) {
             tab.setTextColor(
@@ -1059,6 +1223,8 @@ class DashboardFragment : Fragment(), GlassInsetAware {
                 )
             )
             tab.typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            tab.isSelected = selected
+            tab.renderChipBackground(selected)
         }
         styleTab(binding.panelWifiSta.tabStaArchPtp, !isFtp)
         styleTab(binding.panelWifiSta.tabStaArchFtp, isFtp)
@@ -1133,14 +1299,18 @@ class DashboardFragment : Fragment(), GlassInsetAware {
                     append(viewModel.formatFtpBytes(item.bytes))
                     if (!ok) append("（保存失败）")
                 }
-                textSize = 12f
+                setTextSize(
+                    android.util.TypedValue.COMPLEX_UNIT_PX,
+                    resources.getDimension(R.dimen.dashboard_support_text)
+                )
                 setTextColor(
                     ContextCompat.getColor(ctx, if (ok) R.color.text_secondary else R.color.text_tertiary)
                 )
-                maxLines = 1
-                ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
             }
-            container.addView(tv)
+            container.addView(tv, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ))
         }
     }
 
@@ -1171,20 +1341,17 @@ class DashboardFragment : Fragment(), GlassInsetAware {
 
     private fun selectMode(mode: ConnectMode) {
         if (currentMode == mode) return
+        staAutoConnectArmed = false
         currentMode = mode
         binding.scrollContent.smoothScrollTo(0, 0)
-        updateModeTabs(animate = true)
+        updateModeTabs()
         updateModePanels()
         // 页签切换会改变"是否 USB 场景"的判定 → 立即按新场景重渲染状态行，
         // 避免离开 USB 页后仍残留 USB 专属文案（v1.3.0 反馈问题 1）
         renderStatusLine()
     }
 
-    private fun updateModeTabs(animate: Boolean) {
-        if (modeTabWidth > 0) {
-            val targetX = currentMode.ordinal * modeTabWidth
-            GlassMotion.slidePill(binding.modeTabIndicator, targetX.toFloat(), animate)
-        }
+    private fun updateModeTabs() {
         modeTabsViews.forEachIndexed { index, tab ->
             val selected = index == currentMode.ordinal
             tab.setTextColor(
@@ -1194,30 +1361,29 @@ class DashboardFragment : Fragment(), GlassInsetAware {
                 )
             )
             tab.typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            tab.isSelected = selected
+            tab.renderChipBackground(selected)
         }
     }
 
     private fun updateModePanels() {
+        val animate = UiFlags.pressMotionEnabled(requireContext())
         modePanels.forEach { panel ->
             if (panel == panelFor(currentMode)) {
-                panel.alpha = 0f
-                panel.translationY = dpF(8f)
-                panel.visibility = View.VISIBLE
                 panel.animate().cancel()
-                panel.animate()
-                    .alpha(1f)
-                    .translationY(0f)
-                    .setDuration(Motion.BASE)
-                    .start()
+                panel.visibility = View.VISIBLE
+                panel.alpha = if (animate) 0f else 1f
+                panel.translationY = if (animate) dpF(8f) else 0f
+                if (animate) {
+                    panel.animate().alpha(1f).translationY(0f).setDuration(Motion.BASE).start()
+                }
             } else {
                 panel.visibility = View.GONE
             }
         }
         applyActionRowVisibility()
-        // v2.6.3：STA 面板初始是 GONE，GONE 不参与布局 → 那一刻 staArchPill.width == 0，
-        // 指示器量不出段宽（首帧只落一个 0 宽的胶囊）。所以**每次进入 STA 页签**都重算一次，
-        // 而不是只在 onViewCreated 里算一次 —— 后者会让指示器一直停在全宽/零宽。
-        if (currentMode == ConnectMode.WIFI_STA) renderStaArch(animate = false)
+        // 进入 STA 时同步架构选中态和面板内容。
+        if (currentMode == ConnectMode.WIFI_STA) renderStaArch()
     }
 
     /**
@@ -1247,22 +1413,9 @@ class DashboardFragment : Fragment(), GlassInsetAware {
         // 2026-10-18：候选两栏搬到操作行下方后，跟着同一条件走 ——
         // 只有 STA + PTP/IP 直连才有"最近连接设备 / 已发现相机"可列
         binding.staLists.visibility = if (staPtp) View.VISIBLE else View.GONE
-        // FR-35② 的主次表达随扫描退役一并作废：连接按钮恒等宽
-        applyActionEmphasis()
+        binding.actionContainer.tag = null
+        reflowWrappingRow(binding.actionContainer, 220)
         updateCancelConnectVisibility()
-    }
-
-    /**
-     * FR-35② 的主次表达：扫描按钮退役（视修复 D）后只剩"连接相机恒等宽"一件事。
-     * 保留函数壳是为了回退方便——恢复扫描按钮时把 applyActionRowVisibility 的
-     * GONE 改回按页签切换即可。
-     */
-    private fun applyActionEmphasis() {
-        if (_binding == null) return
-        (binding.btnModeConnect.layoutParams as? LinearLayout.LayoutParams)?.let {
-            it.weight = 1f
-            binding.btnModeConnect.layoutParams = it
-        }
     }
 
     private fun panelFor(mode: ConnectMode): View {
@@ -1507,9 +1660,11 @@ class DashboardFragment : Fragment(), GlassInsetAware {
 
     private fun bindGuideToggle(header: View, chevron: ImageView, guide: View) {
         header.pressEffect()
+        configureExpandableHeader(header, guide.visibility == View.VISIBLE)
         header.setOnClickListener {
             val expanded = guide.visibility == View.VISIBLE
             guide.visibility = if (expanded) View.GONE else View.VISIBLE
+            configureExpandableHeader(header, !expanded)
             chevron.animate().cancel()
             chevron.rotation = if (expanded) 0f else 180f
         }
@@ -1520,17 +1675,14 @@ class DashboardFragment : Fragment(), GlassInsetAware {
         val header = binding.recentHeader
         val chevron = binding.recentChevron
         val list = binding.recentDeviceList
-        chevron.contentDescription = getString(R.string.cd_collapse_recent_devices)
+        configureExpandableHeader(header, list.visibility == View.VISIBLE)
         header.pressEffect()
         header.setOnClickListener {
             val expanded = list.visibility == View.VISIBLE
             list.visibility = if (expanded) View.GONE else View.VISIBLE
             chevron.animate().cancel()
             chevron.rotation = if (expanded) 0f else 180f
-            chevron.contentDescription = getString(
-                if (expanded) R.string.cd_expand_recent_devices
-                else R.string.cd_collapse_recent_devices
-            )
+            configureExpandableHeader(header, !expanded)
         }
     }
 
@@ -1603,6 +1755,7 @@ class DashboardFragment : Fragment(), GlassInsetAware {
     }
 
     private fun connectForCurrentMode() {
+        cancelFeedbackUntil = 0L
         when (currentMode) {
             // AP 连接：工作树连接方案整体替换后的唯一入口 ——
             // 点击即走 kit 链路（路由就绪门 → Wi-Fi 网络绑定 → PTP/IP 握手
@@ -1617,7 +1770,7 @@ class DashboardFragment : Fragment(), GlassInsetAware {
                     connectWifiCandidate(target)
                 } else {
                     // 视修复 D（STA 单按钮，参考实现对齐）：点「连接相机」= 自动搜索 +
-                    // 自动接续，不再要求先按「扫描相机」。扫不到时用同一行的「手动输入相机 IP」。
+                    // 自动接续，不再要求先按「扫描相机」。扫不到时用「手动输入相机 IP」。
                     staAutoConnectArmed = true
                     // 只报「多久」，不报「怎么实现的」：用户需要的是等多久，不是 mDNS 还是网段探测。
                     binding.cardDevice.tvStatusMessage.text = "正在搜索相机（约 8 秒）…"
@@ -1779,6 +1932,9 @@ class DashboardFragment : Fragment(), GlassInsetAware {
             item.tvCandidateInfo.text = "${candidate.ipAddress}:${candidate.port}"
             item.root.pressEffect()
             item.btnCandidateConnect.pressEffect()
+            item.btnCandidateConnect.contentDescription = getString(
+                R.string.dashboard_connect_device, item.tvCandidateName.text, item.tvCandidateInfo.text
+            )
             item.btnCandidateConnect.setOnClickListener {
                 // FR-37：STA + FTP 推送架构下相机是**主动推送方**，手机侧没有可连的对象。
                 // 旧代码这里恒走 PTP/IP 直连，等于把用户刚选的架构当场作废（本次用户报障的成因）。
@@ -1822,6 +1978,9 @@ class DashboardFragment : Fragment(), GlassInsetAware {
             }
             item.root.pressEffect()
             item.btnRecentConnect.pressEffect()
+            item.btnRecentConnect.contentDescription = getString(
+                R.string.dashboard_connect_device, item.tvRecentName.text, item.tvRecentInfo.text
+            )
             item.btnRecentConnect.setOnClickListener { connectRecentDevice(device) }
             binding.recentDeviceList.addView(item.root)
         }
@@ -1850,7 +2009,7 @@ class DashboardFragment : Fragment(), GlassInsetAware {
             // 视S1：程序化字号同样走 token（原 12f 裸值）
             setTextSize(
                 android.util.TypedValue.COMPLEX_UNIT_PX,
-                resources.getDimensionPixelSize(R.dimen.font_nav).toFloat()
+                resources.getDimensionPixelSize(R.dimen.dashboard_support_text).toFloat()
             )
             setPadding(0, dp(6), 0, dp(6))
         }
@@ -1964,8 +2123,24 @@ class DashboardFragment : Fragment(), GlassInsetAware {
             }
         )
 
-        // 镜头：机身给的名称普遍很长（NIKKOR Z 24-70mm f/4 S），值行给它两行，
-        // 副行只放结构化焦段 / 光圈，读不到就不占一行
+        if (info.shutterQueryState == ShutterCountState.QUERYING) {
+            ViewCompat.removeAccessibilityAction(
+                binding.cardTileShutter,
+                AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CLICK.id
+            )
+        } else {
+            ViewCompat.replaceAccessibilityAction(
+                binding.cardTileShutter,
+                AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CLICK,
+                getString(
+                    if (info.shutterFailReason == ShutterFailReason.CONSENT_REQUIRED)
+                        R.string.dashboard_shutter_consent else R.string.dashboard_shutter_retry
+                ),
+                null
+            )
+        }
+
+        // 镜头名称完整换行，副行显示结构化焦段 / 光圈，读不到就隐藏。
         binding.tvTileLens.text = if (info.lensName.isNotBlank()) {
             info.lensName
         } else {
@@ -2030,6 +2205,7 @@ class DashboardFragment : Fragment(), GlassInsetAware {
     private fun bindTileAction(tile: View, enabled: Boolean, onClick: () -> Unit) {
         ControlStates.setEnabled(tile, enabled)
         tile.isClickable = enabled
+        tile.isFocusable = enabled
         tile.setOnClickListener(if (enabled) { View.OnClickListener { onClick() } } else null)
     }
 
@@ -2091,6 +2267,8 @@ class DashboardFragment : Fragment(), GlassInsetAware {
     override fun onDestroyView() {
         UiFlags.unobserve(this)
         dockInset = null
+        dismissApWifiDialog()
+        topBarFx = null
         super.onDestroyView()
         pairingDialog?.dismiss()
         pairingDialog = null

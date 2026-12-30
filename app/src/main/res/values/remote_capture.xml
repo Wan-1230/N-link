@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="remote_capture_live_view">实时取景画面</string>
+    <string name="remote_capture_focus_hint">实时取景，点击对焦画面中央</string>
+    <string name="remote_capture_recording">录制中</string>
+    <string name="remote_capture_fullscreen">全屏监看</string>
+    <string name="remote_capture_histogram">实时亮度直方图</string>
+    <string name="remote_capture_grid_toggle">构图网格开关</string>
+    <string name="remote_capture_timer">定时拍摄</string>
+    <string name="remote_capture_shutter">快门</string>
+    <string name="remote_capture_action_mode">切换拍摄模式</string>
+    <string name="remote_capture_display_mode">%1$s，切换画面模式</string>
+    <string name="remote_capture_take_photo">拍照</string>
+    <string name="remote_capture_start_recording">开始录制</string>
+    <string name="remote_capture_stop_recording">停止录制</string>
+    <string name="remote_capture_preparing_recording">正在准备录制</string>
+    <string name="remote_capture_end_bulb">结束曝光</string>
+
+    <style name="RemoteCaptureTool" parent="">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:background">?attr/selectableItemBackground</item>
+        <item name="android:clickable">true</item>
+        <item name="android:focusable">true</item>
+        <item name="android:gravity">center_vertical</item>
+        <item name="android:minWidth">@dimen/touch_target_min</item>
+        <item name="android:minHeight">@dimen/touch_target_min</item>
+        <item name="android:orientation">horizontal</item>
+        <item name="android:paddingHorizontal">@dimen/space_8</item>
+        <item name="android:paddingVertical">@dimen/space_4</item>
+    </style>
+
+    <style name="RemoteCaptureToolIcon" parent="">
+        <item name="android:layout_width">40dp</item>
+        <item name="android:layout_height">40dp</item>
+        <item name="android:background">@drawable/bg_fullscreen_button</item>
+        <item name="android:importantForAccessibility">no</item>
+        <item name="android:padding">9dp</item>
+    </style>
+
+    <style name="RemoteCaptureToolLabel" parent="">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:layout_marginStart">@dimen/space_8</item>
+        <item name="android:importantForAccessibility">no</item>
+        <item name="android:textColor">@color/text_secondary</item>
+        <item name="android:textSize">@dimen/font_caption</item>
+    </style>
+</resources>
