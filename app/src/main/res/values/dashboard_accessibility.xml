@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="dashboard_body_text">16sp</dimen>
+    <dimen name="dashboard_support_text">14sp</dimen>
+    <string name="dashboard_mode_ap">相机热点\nWi-Fi AP</string>
+    <string name="dashboard_mode_sta">同一网络\nWi-Fi STA</string>
+    <string name="dashboard_mode_usb">数据线\nUSB</string>
+    <string name="dashboard_expanded">已展开</string>
+    <string name="dashboard_collapsed">已收起</string>
+    <string name="dashboard_expand_action">展开</string>
+    <string name="dashboard_collapse_action">收起</string>
+    <string name="dashboard_connect_device">连接 %1$s，%2$s</string>
+    <string name="dashboard_refresh_state">刷新相机状态</string>
+    <string name="dashboard_shutter_retry">重新读取快门次数</string>
+    <string name="dashboard_shutter_consent">授权解析快门次数</string>
+</resources>

@@ -14,12 +14,16 @@ import android.os.Bundle
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityManager
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.ProgressBar
 import android.widget.TextView
-import androidx.appcompat.app.AppCompatActivity
+import com.nikonlink.app.shared.ui.NLinkActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.AccessibilityDelegateCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.exifinterface.media.ExifInterface
@@ -32,7 +36,6 @@ import com.nikonlink.app.shared.ui.glass.GlassRegistry
 import com.nikonlink.app.shared.ui.glass.GlassTokens
 import com.nikonlink.app.shared.ui.glass.NlGlass
 import com.nikonlink.app.shared.ui.glass.UiFlags
-import com.nikonlink.app.shared.ui.glass.applyGlass
 import com.nikonlink.app.R
 import com.nikonlink.app.camera.data.PhotoMarkRepository
 import com.nikonlink.app.databinding.ActivityPreviewBinding
@@ -56,7 +59,7 @@ import com.nikonlink.app.shared.ui.Motion
  * 改造：用 ViewPager2 承载整组照片，左右滑动切换上一张/下一张；每页懒加载大图。
  */
 @AndroidEntryPoint
-class PreviewActivity : AppCompatActivity() {
+class PreviewActivity : NLinkActivity() {
 
     companion object {
         private const val TAG = "Preview"
@@ -136,9 +139,8 @@ class PreviewActivity : AppCompatActivity() {
     /** 上下工具栏的背景纹理源（= ViewPager2 里的照片），换页时要作废 */
     private var previewGlass: GlassCoordinator? = null
 
-    /** 沉浸式浏览：工具栏是否可见 + 单击检测器 */
+    /** 沉浸式浏览：工具栏是否可见 */
     private var chromeVisible = true
-    private var chromeTap: android.view.GestureDetector? = null
 
     /** 整组照片（由 Intent 基本类型数组重建，format 用 classifyFormat 还原） */
     private lateinit var files: List<CameraFile>
@@ -180,7 +182,7 @@ class PreviewActivity : AppCompatActivity() {
         currentPosition = intent.getIntExtra(EXTRA_POSITION, 0).coerceIn(0, files.size - 1)
         file = files[currentPosition]
         applyGlassBars()
-        setupChromeToggle()
+        setupAccessibleChrome()
 
         updateTopBar()
         setupViewPager()
@@ -304,6 +306,7 @@ class PreviewActivity : AppCompatActivity() {
                 binding.tvDownloadLabel.text = "下载"
             }
         }
+        updateDownloadAccessibility()
     }
 
     // ---------- 列表重建与 ViewPager ----------
@@ -391,7 +394,10 @@ class PreviewActivity : AppCompatActivity() {
                 currentPosition = safe
                 file = files[safe]
                 // ViewPager2 不直接暴露 findViewHolder，用绑定时登记的下标映射来取
+                currentZoomView?.resetZoom()
                 currentZoomView = zoomViews.get(safe)
+                currentZoomView?.resetZoom()
+                binding.vpPreview.isUserInputEnabled = true
                 updateTopBar()
                 // 换页 = 玻璃背后的整张图都变了，纹理必须作废重采
                 previewGlass?.invalidate()
@@ -401,47 +407,99 @@ class PreviewActivity : AppCompatActivity() {
         })
     }
 
-    /**
-     * 预览页上下工具栏玻璃化（PRD §5.3）。
-     *
-     * 两面都是**贴边通栏**，所以半径取 0 —— 贴屏幕边的圆角看起来像漏涂。
-     * 层级感交给 tint + 模糊 + 内顶高光，这正是 iOS 半透明导航栏的做法。
-     * 背后是 ViewPager2 里的照片，所以能拿到真折射；白图顶上来时由
-     * [GlassSurfaceDrawable] 的对比度自适应兜底（PRD §9.3）。
-     */
-    /**
-     * 单击画面 → 上下工具栏同步渐隐/浮现（PRD §5.3 的沉浸式浏览，对齐 iOS 相册）。
-     *
-     * 用 `onSingleTapUp` 而不是 `onSingleTapConfirmed`：本页没有双击缩放，
-     * 不需要等 300ms 的"是不是双击"判定，点了就该立刻响应。
-     * 滑动时手指有位移，手势检测器不会回调 onSingleTapUp，所以翻页不会误触发。
-     *
-     * 只在玻璃态生效：经典外观下保持 v2.2 行为（工具栏常驻），不改既有交互。
-     */
-    private fun setupChromeToggle() {
-        if (!UiFlags.glassEnabled(this)) return
-        if (chromeTap != null) return
-        val tap = android.view.GestureDetector(this, object : android.view.GestureDetector.SimpleOnGestureListener() {
-            override fun onSingleTapUp(e: android.view.MotionEvent): Boolean {
-                setChromeVisible(!chromeVisible)
-                return true
+    private val keepControlsVisible: Boolean
+        get() = GlassTokens.largeFont(this) || !UiFlags.glassEnabled(this) ||
+            getSystemService(AccessibilityManager::class.java)?.isTouchExplorationEnabled == true
+
+    private fun setupAccessibleChrome() {
+        val target = resources.getDimensionPixelSize(
+            if (GlassTokens.largeFont(this)) R.dimen.touch_target_primary
+            else R.dimen.touch_target_min
+        )
+        listOf(binding.btnBack, binding.btnMore).forEach {
+            it.layoutParams = it.layoutParams.apply {
+                width = target
+                height = target
             }
-        })
-        chromeTap = tap
-        binding.vpPreview.setOnTouchListener { _, ev -> tap.onTouchEvent(ev); false }
+        }
+        val actions = listOf(binding.btnMark, binding.btnDownload, binding.btnExif, binding.btnShare, binding.btnDelete)
+        actions.forEach { button ->
+            button.minimumHeight = target
+            button.isFocusable = true
+            ViewCompat.setAccessibilityDelegate(button, object : AccessibilityDelegateCompat() {
+                override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfoCompat) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    info.className = android.widget.Button::class.java.name
+                }
+            })
+        }
+        binding.btnMark.contentDescription = getString(R.string.album_preview_mark)
+        binding.btnExif.contentDescription = getString(R.string.album_preview_info)
+        binding.btnShare.contentDescription = getString(R.string.txt_分享)
+        binding.btnDelete.contentDescription = getString(R.string.txt_删除)
+        // 操作栏常驻时，让整张照片在两栏之间等比显示。进度条和系统栏都参与实测高度。
+        if (keepControlsVisible) {
+            listOf(binding.previewTopBar, binding.previewBottomBar).forEach { bar ->
+                bar.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+                    if (bottom - top != oldBottom - oldTop) {
+                        val params = binding.vpPreview.layoutParams as FrameLayout.LayoutParams
+                        params.topMargin = binding.previewTopBar.height
+                        params.bottomMargin = binding.previewBottomBar.height
+                        binding.vpPreview.layoutParams = params
+                    }
+                }
+            }
+        }
+        updateDownloadAccessibility()
+        // 画面延伸到系统栏下，交互控件按实际状态栏、导航栏和挖孔位置避让。
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val topPadding = binding.previewTopBar.paddingTop
+        val bottomPadding = binding.previewBottomBar.paddingBottom
+        ViewCompat.setOnApplyWindowInsetsListener(binding.root) { root, insets ->
+            val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            root.setPadding(safe.left, 0, safe.right, 0)
+            binding.previewTopBar.setPadding(
+                binding.previewTopBar.paddingLeft, topPadding + safe.top,
+                binding.previewTopBar.paddingRight, binding.previewTopBar.paddingBottom
+            )
+            binding.previewBottomBar.setPadding(
+                binding.previewBottomBar.paddingLeft, binding.previewBottomBar.paddingTop,
+                binding.previewBottomBar.paddingRight, bottomPadding + safe.bottom
+            )
+            insets
+        }
+        ViewCompat.requestApplyInsets(binding.root)
     }
 
-    private fun setChromeVisible(visible: Boolean) {
+    private fun updateDownloadAccessibility() {
+        binding.btnDownload.contentDescription = getString(
+            R.string.album_preview_download, binding.tvDownloadLabel.text
+        )
+    }
+
+    private fun changePreviewPage(delta: Int): Boolean {
+        val next = currentPosition + delta
+        if (next !in files.indices) return false
+        currentZoomView?.resetZoom()
+        binding.vpPreview.setCurrentItem(next, false)
+        return true
+    }
+
+    private fun setChromeVisible(requestedVisible: Boolean) {
+        val visible = requestedVisible || keepControlsVisible
         chromeVisible = visible
         val bars = listOf(binding.previewTopBar, binding.previewBottomBar)
         val motion = UiFlags.motionEnabled(this)
         bars.forEach {
             it.animate().cancel()
+            if (visible) it.visibility = View.VISIBLE
+            it.importantForAccessibility = if (visible) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             if (!motion) {
                 it.alpha = if (visible) 1f else 0f
                 it.translationY = if (visible) 0f else
                     if (it.id == R.id.previewTopBar) -it.height.toFloat() else it.height.toFloat()
-                it.isClickable = visible
+                it.visibility = if (visible) View.VISIBLE else View.INVISIBLE
                 return@forEach
             }
             val away = if (it.id == R.id.previewTopBar) -it.height.toFloat() else it.height.toFloat()
@@ -453,7 +511,7 @@ class PreviewActivity : AppCompatActivity() {
                     if (visible) android.view.animation.DecelerateInterpolator()
                     else android.view.animation.AccelerateInterpolator()
                 )
-                .withEndAction { it.isClickable = visible }
+                .withEndAction { it.visibility = if (visible) View.VISIBLE else View.INVISIBLE }
                 .start()
         }
         // 隐藏时把系统栏一起收掉，才是真的沉浸
@@ -488,6 +546,9 @@ class PreviewActivity : AppCompatActivity() {
     private fun updateTopBar() {
         binding.tvFileName.text = file.fileName
         binding.tvPage.text = "${currentPosition + 1} / ${files.size}"
+        binding.tvPage.contentDescription = getString(
+            R.string.album_preview_page, currentPosition + 1, files.size
+        )
     }
 
     /** ViewPager2 每页：代码构造 ImageView + 进度 + 失败提示（不新增 XML 布局文件） */
@@ -506,12 +567,33 @@ class PreviewActivity : AppCompatActivity() {
             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         }
         val iv = PreviewZoomImageView(this).apply {
-            contentDescription = "影像预览（双指捏合缩放）"
+            isFocusable = true
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            val canToggleChrome = !keepControlsVisible
+            isClickable = canToggleChrome
+            if (canToggleChrome) {
+                setOnClickListener { setChromeVisible(!chromeVisible) }
+                ViewCompat.replaceAccessibilityAction(
+                    this, AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CLICK,
+                    getString(R.string.album_preview_toggle_controls)
+                ) { _, _ ->
+                    setChromeVisible(!chromeVisible)
+                    true
+                }
+            }
+            ViewCompat.addAccessibilityAction(this, getString(R.string.album_preview_previous)) { _, _ ->
+                changePreviewPage(-1)
+            }
+            ViewCompat.addAccessibilityAction(this, getString(R.string.album_preview_next)) { _, _ ->
+                changePreviewPage(1)
+            }
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
             ).apply { gravity = Gravity.CENTER }
             // 放大态必须关掉 ViewPager2 的横向滑动，否则"拖图"会变成"翻页"
-            onZoomChanged = { zoomed -> binding.vpPreview.isUserInputEnabled = !zoomed }
+            onZoomChanged = { zoomed ->
+                if (currentZoomView === this) binding.vpPreview.isUserInputEnabled = !zoomed
+            }
         }
         val progress = ProgressBar(this).apply {
             isIndeterminate = true
@@ -522,6 +604,8 @@ class PreviewActivity : AppCompatActivity() {
             setTextColor(getColor(R.color.white))
             textSize = 13f
             text = "预览加载失败"
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            setPadding(dp(24), dp(12), dp(24), dp(12))
             visibility = View.GONE
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -547,6 +631,7 @@ class PreviewActivity : AppCompatActivity() {
                 holder.pv.progress.visibility = View.GONE
                 return
             }
+            holder.pv.iv.contentDescription = getString(R.string.album_preview_image, f.fileName)
             holder.pv.error.visibility = View.GONE
             holder.pv.progress.visibility = View.VISIBLE
             holder.pv.iv.setImageBitmap(null)
@@ -630,6 +715,7 @@ class PreviewActivity : AppCompatActivity() {
                 }
                 binding.tvMarkLabel.text = if (marked) "已标记" else "标记"
                 binding.iconMark.alpha = if (marked) 1f else 0.55f
+                renderMarkAccessibility(marked)
             }
         }
     }
@@ -640,7 +726,15 @@ class PreviewActivity : AppCompatActivity() {
             val marked = photoMarkRepository.isMarked(file)
             binding.tvMarkLabel.text = if (marked) "已标记" else "标记"
             binding.iconMark.alpha = if (marked) 1f else 0.55f
+            renderMarkAccessibility(marked)
         }
+    }
+
+    private fun renderMarkAccessibility(marked: Boolean) {
+        binding.btnMark.isSelected = marked
+        binding.btnMark.contentDescription = getString(
+            if (marked) R.string.album_preview_unmark else R.string.album_preview_mark
+        )
     }
 
     private fun toggleMark() {
@@ -710,7 +804,15 @@ class PreviewActivity : AppCompatActivity() {
             val copyWrap = android.widget.FrameLayout(this@PreviewActivity)
             container.addView(copyWrap)
             copyWrap.addView(copyBtn)
-            sheet.setContentView(container)
+            val scroll = android.widget.ScrollView(this@PreviewActivity).apply {
+                isFillViewport = true
+                addView(container)
+            }
+            copyBtn.minHeight = resources.getDimensionPixelSize(R.dimen.touch_target_primary)
+            copyBtn.minWidth = resources.getDimensionPixelSize(R.dimen.touch_target_min)
+            copyBtn.isFocusable = true
+            ViewCompat.setAccessibilityHeading(title, true)
+            sheet.setContentView(scroll)
             sheet.show()
         }
     }
@@ -846,6 +948,7 @@ class PreviewActivity : AppCompatActivity() {
         binding.progressDownload.visibility = View.VISIBLE
         binding.progressDownload.isIndeterminate = true
         binding.tvDownloadLabel.text = "排队中"
+        updateDownloadAccessibility()
         transferManager.enqueue(filesToDownload(file))
     }
 

@@ -1,59 +1,53 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:app="http://schemas.android.com/apk/res-auto"
+<LinearLayout
+    xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:layout_marginBottom="@dimen/space_8"
     android:background="@drawable/bg_info_grid_item"
-    android:gravity="center_vertical"
-    android:orientation="horizontal"
+    android:gravity="start"
+    android:orientation="vertical"
     android:paddingHorizontal="@dimen/space_12"
     android:paddingVertical="10dp">
-
-    <ImageView
-        android:layout_width="20dp"
-        android:layout_height="20dp"
-        android:contentDescription="WiFi 相机"
-        android:src="@drawable/ic_wifi_ap"
-        app:tint="@color/text_primary" />
-
     <LinearLayout
-        android:layout_width="0dp"
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginStart="10dp"
-        android:layout_weight="1"
         android:orientation="vertical">
-
         <TextView
             android:id="@+id/tvCandidateName"
-            android:layout_width="wrap_content"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:ellipsize="end"
-            android:maxLines="1"
             android:textColor="@color/text_primary"
-            android:textSize="@dimen/font_caption"
-            android:textStyle="bold" />
-
+            android:textSize="@dimen/dashboard_body_text"
+            android:textStyle="bold"
+            android:breakStrategy="high_quality" />
         <TextView
             android:id="@+id/tvCandidateInfo"
-            android:layout_width="wrap_content"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="2dp"
-            android:ellipsize="end"
-            android:maxLines="1"
             android:textColor="@color/text_tertiary"
-            android:textSize="@dimen/font_foot" />
+            android:textSize="@dimen/dashboard_support_text"
+            android:breakStrategy="high_quality" />
     </LinearLayout>
-
-    <TextView
+    <androidx.appcompat.widget.AppCompatButton
         android:id="@+id/btnCandidateConnect"
-        android:layout_width="wrap_content"
-        android:layout_height="34dp"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
         android:background="@drawable/bg_chip_selected"
         android:gravity="center"
         android:paddingHorizontal="14dp"
         android:text="@string/btn_candidate_connect_text"
         android:textColor="@color/on_primary"
-        android:textSize="@dimen/font_nav"
-        android:textStyle="bold" />
+        android:textSize="@dimen/dashboard_body_text"
+        android:textStyle="bold"
+        android:breakStrategy="high_quality"
+        android:minHeight="@dimen/touch_target_primary"
+        android:layout_marginTop="10dp"
+        android:paddingVertical="@dimen/space_12"
+        android:textAllCaps="false"
+        android:singleLine="false"
+        android:maxLines="2147483647"
+        android:clickable="true"
+        android:focusable="true" />
 </LinearLayout>

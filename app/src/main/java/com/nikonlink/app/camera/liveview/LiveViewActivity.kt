@@ -3,7 +3,7 @@ package com.nikonlink.app.camera.liveview
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
-import androidx.appcompat.app.AppCompatActivity
+import com.nikonlink.app.shared.ui.NLinkActivity
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -15,7 +15,7 @@ import dagger.hilt.android.AndroidEntryPoint
  * 由遥控页的「全屏监看」入口打开，支持横竖屏跟随重力感应，进入后自动启动 LiveView。
  */
 @AndroidEntryPoint
-class LiveViewActivity : AppCompatActivity() {
+class LiveViewActivity : NLinkActivity() {
 
     companion object {
         fun start(context: Context) {

@@ -9,6 +9,7 @@ import android.graphics.BitmapFactory
 import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Bundle
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -17,7 +18,7 @@ import android.widget.GridLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
-import androidx.appcompat.app.AppCompatActivity
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.button.MaterialButton
@@ -26,7 +27,6 @@ import com.google.android.material.shape.CornerFamily
 import com.google.android.material.shape.ShapeAppearanceModel
 import com.nikonlink.app.R
 import com.nikonlink.app.camera.gallery.CameraFileFormat
-import androidx.activity.result.contract.ActivityResultContracts
 import com.nikonlink.app.camera.gallery.PreviewShareExporter
 import com.nikonlink.app.camera.gallery.export.CropMath
 import com.nikonlink.app.camera.gallery.export.CubeLut
@@ -39,7 +39,9 @@ import com.nikonlink.app.camera.gallery.export.WatermarkSpec
 import com.nikonlink.app.camera.gallery.TransferManager
 import com.nikonlink.app.databinding.ActivityShareBinding
 import com.nikonlink.app.shared.common.AppSettings
+import com.nikonlink.app.shared.ui.NLinkActivity
 import com.nikonlink.app.shared.ui.NlFeedback
+import com.nikonlink.app.shared.ui.glass.GlassTokens
 import com.nikonlink.app.shared.ui.glass.UiFlags
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.Dispatchers
@@ -63,7 +65,7 @@ import javax.inject.Inject
  *   旧实现只给 EXTRA_STREAM + 单个 FLAG，多图/部分接收方拿不到读权限，表现为"分享没反应"。
  */
 @AndroidEntryPoint
-class ShareActivity : AppCompatActivity() {
+class ShareActivity : NLinkActivity() {
 
     companion object {
         private const val EXTRA_TOKEN = "share_token"
@@ -251,6 +253,9 @@ class ShareActivity : AppCompatActivity() {
         lutStrength = settings.exportLutStrength.coerceIn(0, 100) / 100f
         setupQualityChips()
         renderThumbnails()
+        binding.targetGrid.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
+            if (right - left != oldRight - oldLeft) layoutTargets()
+        }
         renderTargets()
         updateQualityUi()
         startPrepare()
@@ -480,6 +485,7 @@ class ShareActivity : AppCompatActivity() {
     }
 
     private fun setChipSelected(chip: TextView, selected: Boolean) {
+        chip.isSelected = selected
         chip.setBackgroundResource(
             if (selected) R.drawable.bg_chip_selected else R.drawable.bg_chip
         )
@@ -491,8 +497,6 @@ class ShareActivity : AppCompatActivity() {
     // ==================== 目标应用 ====================
 
     private fun renderTargets() {
-        val grid = binding.targetGrid
-        grid.removeAllViews()
         val mime = mimeType()
         val action = if (draft.count > 1) Intent.ACTION_SEND_MULTIPLE else Intent.ACTION_SEND
         val probe = Intent(action).setType(mime)
@@ -514,6 +518,18 @@ class ShareActivity : AppCompatActivity() {
             .sortedWith(compareBy({ preferredRank(it.packageName) }, { it.label }))
 
         binding.tvTargetEmpty.visibility = if (targets.isEmpty()) View.VISIBLE else View.GONE
+        binding.targetGrid.removeAllViews()
+        layoutTargets()
+    }
+
+    private fun layoutTargets() {
+        val grid = binding.targetGrid
+        if (grid.width == 0 || targets.isEmpty()) return
+        val tileWidth = dp(if (GlassTokens.largeFont(this)) 112 else 76)
+        val columns = (grid.width / tileWidth).coerceIn(1, 6)
+        if (grid.columnCount == columns && grid.childCount == targets.size) return
+        grid.removeAllViews()
+        grid.columnCount = columns
         targets.forEach { target ->
             val tile = buildTargetTile(target)
             val params = GridLayout.LayoutParams().apply {
@@ -532,13 +548,14 @@ class ShareActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_HORIZONTAL
             isClickable = true
             isFocusable = true
+            contentDescription = target.label
             background = ContextCompat.getDrawable(this@ShareActivity, R.drawable.bg_card)
             setPadding(dp(6), dp(10), dp(6), dp(10))
         }
         val icon = ImageView(this).apply {
             setImageDrawable(target.icon)
             layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
-            contentDescription = target.label
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         val label = TextView(this).apply {
             text = target.label
@@ -546,7 +563,8 @@ class ShareActivity : AppCompatActivity() {
             maxLines = 2
             ellipsize = android.text.TextUtils.TruncateAt.END
             setTextColor(ContextCompat.getColor(this@ShareActivity, R.color.text_secondary))
-            textSize = 11f
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, resources.getDimension(R.dimen.font_caption))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT

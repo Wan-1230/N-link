@@ -9,9 +9,10 @@
     android:background="@color/background"
     android:fillViewport="true">
 
-    <LinearLayout
+    <com.nikonlink.app.shared.ui.widget.ReadingColumn
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:layout_gravity="center_horizontal"
         android:orientation="vertical"
         android:paddingHorizontal="@dimen/page_margin"
         android:paddingTop="@dimen/space_16"
@@ -26,8 +27,8 @@
 
             <ImageView
                 android:id="@+id/btnClose"
-                android:layout_width="44dp"
-                android:layout_height="44dp"
+                android:layout_width="@dimen/touch_target_min"
+                android:layout_height="@dimen/touch_target_min"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="关闭分享页"
                 android:padding="10dp"
@@ -61,13 +62,19 @@
         </LinearLayout>
 
         <!-- 选中内容缩略图（最多 6 张 + 余数） -->
-        <LinearLayout
-            android:id="@+id/previewRow"
+        <HorizontalScrollView
             android:layout_width="match_parent"
-            android:layout_height="72dp"
-            android:layout_marginTop="@dimen/space_16"
-            android:gravity="center_vertical"
-            android:orientation="horizontal" />
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/space_16">
+
+            <LinearLayout
+                android:id="@+id/previewRow"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:minHeight="72dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal" />
+        </HorizontalScrollView>
 
         <!-- 发送方式（仅相机源展示） -->
         <LinearLayout
@@ -96,11 +103,11 @@
                 <TextView
                     android:id="@+id/chipPreview"
                     android:layout_width="0dp"
-                    android:layout_height="40dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="@dimen/touch_target_min"
                     android:layout_weight="1"
                     android:background="@drawable/bg_chip_selected"
                     android:gravity="center"
-                    android:maxLines="1"
                     android:text="预览副本 · 2048"
                     android:textColor="@color/on_primary"
                     android:textSize="@dimen/font_caption" />
@@ -108,12 +115,12 @@
                 <TextView
                     android:id="@+id/chipOriginal"
                     android:layout_width="0dp"
-                    android:layout_height="40dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="@dimen/touch_target_min"
                     android:layout_marginStart="@dimen/space_8"
                     android:layout_weight="1"
                     android:background="@drawable/bg_chip"
                     android:gravity="center"
-                    android:maxLines="1"
                     android:text="原图"
                     android:textColor="@color/text_primary"
                     android:textSize="@dimen/font_caption" />
@@ -157,11 +164,11 @@
                 <TextView
                     android:id="@+id/chipStyleNone"
                     android:layout_width="0dp"
-                    android:layout_height="40dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="@dimen/touch_target_min"
                     android:layout_weight="1"
                     android:background="@drawable/bg_chip_selected"
                     android:gravity="center"
-                    android:maxLines="1"
                     android:text="原样"
                     android:textColor="@color/on_primary"
                     android:textSize="@dimen/font_caption" />
@@ -169,12 +176,12 @@
                 <TextView
                     android:id="@+id/chipStyleParam"
                     android:layout_width="0dp"
-                    android:layout_height="40dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="@dimen/touch_target_min"
                     android:layout_marginStart="@dimen/space_8"
                     android:layout_weight="1"
                     android:background="@drawable/bg_chip"
                     android:gravity="center"
-                    android:maxLines="1"
                     android:text="参数条"
                     android:textColor="@color/text_primary"
                     android:textSize="@dimen/font_caption" />
@@ -182,12 +189,12 @@
                 <TextView
                     android:id="@+id/chipStyleBorder"
                     android:layout_width="0dp"
-                    android:layout_height="40dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="@dimen/touch_target_min"
                     android:layout_marginStart="@dimen/space_8"
                     android:layout_weight="1"
                     android:background="@drawable/bg_chip"
                     android:gravity="center"
-                    android:maxLines="1"
                     android:text="白边"
                     android:textColor="@color/text_primary"
                     android:textSize="@dimen/font_caption" />
@@ -207,13 +214,13 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="@dimen/space_12"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
+                android:orientation="vertical">
 
                 <TextView
                     android:id="@+id/btnMoreOptions"
                     android:layout_width="wrap_content"
-                    android:layout_height="40dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="@dimen/touch_target_min"
                     android:background="@drawable/bg_chip"
                     android:gravity="center"
                     android:paddingHorizontal="@dimen/space_16"
@@ -223,12 +230,9 @@
 
                 <TextView
                     android:id="@+id/tvOptionsSummary"
-                    android:layout_width="0dp"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="@dimen/space_12"
-                    android:layout_weight="1"
-                    android:ellipsize="middle"
-                    android:maxLines="1"
+                    android:layout_marginTop="@dimen/space_4"
                     android:text="默认（无模板 / 无水印）"
                     android:textColor="@color/text_tertiary"
                     android:textSize="@dimen/font_foot" />
@@ -239,13 +243,14 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="@dimen/space_12"
-                android:gravity="center_vertical"
                 android:orientation="horizontal">
 
                 <TextView
                     android:id="@+id/btnImportLut"
-                    android:layout_width="wrap_content"
-                    android:layout_height="40dp"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="@dimen/touch_target_min"
+                    android:layout_weight="1"
                     android:background="@drawable/bg_chip"
                     android:gravity="center"
                     android:paddingHorizontal="@dimen/space_16"
@@ -255,8 +260,10 @@
 
                 <TextView
                     android:id="@+id/btnImportLutFolder"
-                    android:layout_width="wrap_content"
-                    android:layout_height="40dp"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="@dimen/touch_target_min"
+                    android:layout_weight="1"
                     android:layout_marginStart="@dimen/space_8"
                     android:background="@drawable/bg_chip"
                     android:gravity="center"
@@ -264,15 +271,19 @@
                     android:text="导入文件夹"
                     android:textColor="@color/text_primary"
                     android:textSize="@dimen/font_caption" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
 
                 <TextView
                     android:id="@+id/tvLutName"
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="@dimen/space_12"
                     android:layout_weight="1"
-                    android:ellipsize="middle"
-                    android:maxLines="1"
                     android:text="未导入（可选）"
                     android:textColor="@color/text_tertiary"
                     android:textSize="@dimen/font_foot" />
@@ -280,7 +291,9 @@
                 <TextView
                     android:id="@+id/btnClearLut"
                     android:layout_width="wrap_content"
-                    android:layout_height="40dp"
+                    android:layout_height="wrap_content"
+                    android:minHeight="@dimen/touch_target_min"
+                    android:minWidth="@dimen/touch_target_min"
                     android:background="?attr/selectableItemBackgroundBorderless"
                     android:gravity="center"
                     android:paddingHorizontal="@dimen/space_8"
@@ -363,7 +376,8 @@
             android:id="@+id/btnMore"
             style="@style/NlButton.Outline"
             android:layout_width="match_parent"
-            android:layout_height="46dp"
+            android:layout_height="wrap_content"
+            android:minHeight="@dimen/touch_target_min"
             android:layout_marginTop="@dimen/module_gap_large"
             android:text="更多分享方式（系统面板）" />
 
@@ -375,5 +389,5 @@
             android:text="提示：预览副本会重新编码为长边 2048 的 JPEG，适合微信/QQ 等聊天软件；原图保留完整分辨率与原始 EXIF。RAW 与视频请用原图方式，部分应用可能不支持。"
             android:textColor="@color/text_tertiary"
             android:textSize="@dimen/font_foot" />
-    </LinearLayout>
+    </com.nikonlink.app.shared.ui.widget.ReadingColumn>
 </androidx.core.widget.NestedScrollView>

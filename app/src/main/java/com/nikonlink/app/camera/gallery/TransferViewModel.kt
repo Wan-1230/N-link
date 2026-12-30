@@ -579,6 +579,8 @@ class TransferViewModel @Inject constructor(
                 }
             }
         }
+        // 首次拉取跟随相册会话。旋转、切换长辈模式重建视图时沿用列表和勾选。
+        fetchPhotos(holdPages = true)
     }
 
     /** 查询当前相机列表中已成功下载过的 handle 子集（传输历史批量查询 + 本地媒体对账） */

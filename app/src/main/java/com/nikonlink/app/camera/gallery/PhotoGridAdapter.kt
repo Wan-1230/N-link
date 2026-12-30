@@ -6,11 +6,16 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import androidx.core.content.ContextCompat
+import androidx.core.view.AccessibilityDelegateCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 import com.nikonlink.app.R
 import com.nikonlink.app.databinding.ItemPhotoDateHeaderBinding
 import com.nikonlink.app.databinding.ItemPhotoGridBinding
+import com.nikonlink.app.shared.ui.glass.GlassTokens
+import com.nikonlink.app.shared.ui.glass.UiFlags
 import com.nikonlink.app.shared.ui.pressEffect
 import java.util.Calendar
 import java.util.Locale
@@ -40,7 +45,7 @@ sealed interface PhotoGridItem {
 
 /**
  * 相册风格照片网格适配器（黑白设计语言）
- * 3 列网格 + 右上角黑色对勾 + 左下角格式角标
+ * 自适应网格 + 右上角黑色对勾 + 左下角格式角标
  * 交互：点击进入全屏预览，长按进入多选模式
  *
  * 性能优化: Bitmap 统一由 ThumbnailCache（内存 LRU + 磁盘）管理，
@@ -53,7 +58,7 @@ sealed interface PhotoGridItem {
  *
  * 按日期分组: [submit] 传入 groupByDate = true 时，会在相邻同日的照片前插入
  * [PhotoGridItem.DateHeader] 标题行，标题右侧提供整组全选 / 取消全选。
- * 标题行需要在 3 列网格里占满整行，由调用方给 GridLayoutManager 配
+ * 标题行需要在网格里按当前列数占满整行，由调用方给 GridLayoutManager 配
  * SpanSizeLookup（见 [isHeaderAt]）。
  */
 class PhotoGridAdapter(
@@ -193,8 +198,8 @@ class PhotoGridAdapter(
                     oldItem is PhotoGridItem.DateHeader && newItem is PhotoGridItem.DateHeader ->
                         oldItem.label == newItem.label &&
                             oldItem.handles == newItem.handles &&
-                            isGroupAllSelected(oldItem, oldSelected) ==
-                            isGroupAllSelected(newItem, newSelected)
+                            oldItem.handles.count { it in oldSelected } ==
+                            newItem.handles.count { it in newSelected }
                     else -> false
                 }
             }
@@ -223,8 +228,9 @@ class PhotoGridAdapter(
                     }
                     // 标题行的「全选 / 取消全选」文案随组内选中状态翻转
                     oldItem is PhotoGridItem.DateHeader && newItem is PhotoGridItem.DateHeader ->
-                        if (isGroupAllSelected(oldItem, oldSelected) !=
-                            isGroupAllSelected(newItem, newSelected)
+                        if (oldItem.label == newItem.label && oldItem.handles == newItem.handles &&
+                            oldItem.handles.count { it in oldSelected } !=
+                            newItem.handles.count { it in newSelected }
                         ) PAYLOAD_SELECTION else null
                     else -> null
                 }
@@ -393,6 +399,16 @@ class PhotoGridAdapter(
         private var renderedAllSelected: Boolean? = null
 
         init {
+            binding.tvSelectGroup.minHeight = itemView.resources.getDimensionPixelSize(
+                if (GlassTokens.largeFont(itemView.context)) R.dimen.touch_target_primary
+                else R.dimen.touch_target_min
+            )
+            ViewCompat.setAccessibilityDelegate(binding.tvSelectGroup, object : AccessibilityDelegateCompat() {
+                override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfoCompat) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    info.className = android.widget.Button::class.java.name
+                }
+            })
             binding.tvSelectGroup.pressEffect()
             binding.tvSelectGroup.setOnClickListener { onToggleGroupSelection(handles) }
         }
@@ -407,14 +423,20 @@ class PhotoGridAdapter(
 
         /** 组内全选时按钮反色，文案切成「取消全选」 */
         fun applySelection(allSelected: Boolean) {
-            if (renderedAllSelected == allSelected) return
-            renderedAllSelected = allSelected
-            val text = itemView.context.getString(
+            val context = itemView.context
+            val action = context.getString(
                 if (allSelected) R.string.album_group_deselect_all else R.string.album_group_select_all
             )
-            if (binding.tvSelectGroup.text?.toString() != text) {
-                binding.tvSelectGroup.text = text
-            }
+            binding.tvSelectGroup.contentDescription = context.getString(
+                R.string.album_group_description, binding.tvDate.text, handles.size, action
+            )
+            binding.tvSelectGroup.isSelected = allSelected
+            ViewCompat.setStateDescription(binding.tvSelectGroup, context.getString(
+                R.string.album_group_partial, handles.count { it in selected }
+            ))
+            if (renderedAllSelected == allSelected) return
+            renderedAllSelected = allSelected
+            binding.tvSelectGroup.text = action
             binding.tvSelectGroup.setBackgroundResource(
                 if (allSelected) R.drawable.bg_chip_selected else R.drawable.bg_chip
             )
@@ -445,6 +467,35 @@ class PhotoGridAdapter(
 
         init {
             // 监听器只装一次：每次 bind 都 new 两个 lambda 会在快速滑动时持续制造垃圾
+            if (GlassTokens.largeFont(itemView.context)) {
+                val size = (32 * itemView.resources.displayMetrics.density).toInt()
+                binding.checkContainer.layoutParams = binding.checkContainer.layoutParams.apply {
+                    width = size
+                    height = size
+                }
+            }
+            ViewCompat.setAccessibilityDelegate(binding.root, object : AccessibilityDelegateCompat() {
+                override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfoCompat) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    val checked = boundHandle in selected
+                    info.className = if (multiSelectMode) android.widget.CheckBox::class.java.name
+                        else android.widget.Button::class.java.name
+                    info.isCheckable = multiSelectMode
+                    info.isChecked = checked
+                    val action = when {
+                        !multiSelectMode -> R.string.album_photo_open
+                        checked -> R.string.album_photo_deselect
+                        else -> R.string.album_photo_select
+                    }
+                    info.addAction(AccessibilityNodeInfoCompat.AccessibilityActionCompat(
+                        AccessibilityNodeInfoCompat.ACTION_CLICK, itemView.context.getString(action)
+                    ))
+                    info.addAction(AccessibilityNodeInfoCompat.AccessibilityActionCompat(
+                        AccessibilityNodeInfoCompat.ACTION_LONG_CLICK,
+                        itemView.context.getString(R.string.album_photo_start_selection)
+                    ))
+                }
+            })
             binding.root.setOnClickListener {
                 val file = boundFile ?: return@setOnClickListener
                 val position = bindingAdapterPosition
@@ -504,14 +555,28 @@ class PhotoGridAdapter(
             applyDownloaded(file.handle in downloaded)
         }
 
+        private fun updateAccessibility() {
+            val file = boundFile ?: return
+            val context = itemView.context
+            val labels = mutableListOf(context.getString(
+                R.string.album_photo_description, file.fileName, binding.tvFormatBadge.text
+            ))
+            if (file.handle in marked) labels += context.getString(R.string.album_photo_marked)
+            if (file.handle in downloaded) labels += context.getString(R.string.album_photo_downloaded)
+            binding.root.contentDescription = labels.joinToString("，")
+            binding.root.isSelected = file.handle in selected
+        }
+
         /** F1：星形标记角标（常驻，非多选态也可见） */
         fun applyMark(isMarked: Boolean) {
             setVisibility(binding.ivMarkBadge, if (isMarked) View.VISIBLE else View.GONE)
+            updateAccessibility()
         }
 
         /** F2：已下载角标（右下角对勾胶囊） */
         fun applyDownloaded(isDownloaded: Boolean) {
             setVisibility(binding.tvDownloadedBadge, if (isDownloaded) View.VISIBLE else View.GONE)
+            updateAccessibility()
         }
 
         /** 当前画着的是实心圈还是空心圈：null = 还没画过。只在变化时换背景，滚动重绑不重复设置 */
@@ -544,11 +609,12 @@ class PhotoGridAdapter(
 
         /** 选中状态渲染 + 勾选/取消动画（每次切换都触发） */
         fun applySelection(isSelected: Boolean, animate: Boolean) {
+            updateAccessibility()
             // 取消在途动画并摘监听：cancel 后 onAnimationEnd 仍会回调的时代结束
             cancelAnimators()
             resetAnimatableProperties()
             // 快速滑动中一律走无动画直设终值，动画留到滚动停止后再播
-            val shouldAnimate = animate && !fastScrolling
+            val shouldAnimate = animate && !fastScrolling && UiFlags.pressMotionEnabled(itemView.context)
             val handleAtStart = boundHandle
 
             if (isSelected) {

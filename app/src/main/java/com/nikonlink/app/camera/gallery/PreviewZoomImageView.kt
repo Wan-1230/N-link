@@ -11,6 +11,8 @@ import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.ViewConfiguration
 import androidx.appcompat.widget.AppCompatImageView
+import androidx.core.view.ViewCompat
+import com.nikonlink.app.R
 import kotlin.math.max
 import kotlin.math.min
 
@@ -157,6 +159,17 @@ class PreviewZoomImageView @JvmOverloads constructor(
     init {
         scaleType = ScaleType.MATRIX
         isClickable = true
+        isFocusable = true
+        ViewCompat.addAccessibilityAction(this, context.getString(R.string.album_preview_zoom_in)) { _, _ ->
+            if (drawable == null) return@addAccessibilityAction false
+            scale = (scale * 1.5f).coerceAtMost(MAX_SCALE)
+            rebuild()
+            true
+        }
+        ViewCompat.addAccessibilityAction(this, context.getString(R.string.album_preview_zoom_reset)) { _, _ ->
+            resetZoom()
+            true
+        }
     }
 
     override fun setImageDrawable(drawable: Drawable?) {

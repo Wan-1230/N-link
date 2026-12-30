@@ -10,8 +10,7 @@
     <androidx.viewpager2.widget.ViewPager2
         android:id="@+id/vpPreview"
         android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:contentDescription="照片预览（左右滑动切换）" />
+        android:layout_height="match_parent" />
 
     <!-- 顶部悬浮：返回 + 文件名 + 页码 + 更多 -->
     <LinearLayout
@@ -23,48 +22,57 @@
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingHorizontal="@dimen/space_12"
-        android:paddingVertical="10dp">
+        android:paddingVertical="@dimen/space_4">
 
-        <ImageView
+        <ImageButton
             android:id="@+id/btnBack"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
+            android:layout_width="@dimen/touch_target_min"
+            android:layout_height="@dimen/touch_target_min"
             android:background="?attr/selectableItemBackgroundBorderless"
+            android:focusable="true"
             android:contentDescription="返回"
             android:padding="@dimen/space_12"
             android:src="@drawable/ic_back"
             app:tint="@color/white" />
 
-        <TextView
-            android:id="@+id/tvFileName"
+        <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:ellipsize="middle"
-            android:gravity="center"
-            android:maxLines="1"
-            android:textColor="@color/white"
-            android:textSize="@dimen/font_body"
-            android:textStyle="bold" />
+            android:orientation="vertical">
 
-        <!-- 页码指示：第 N / 共 M 张 -->
-        <TextView
-            android:id="@+id/tvPage"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="@dimen/space_8"
-            android:textColor="@color/white"
-            android:textSize="@dimen/font_nav" />
+            <TextView
+                android:id="@+id/tvFileName"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="middle"
+                android:gravity="center"
+                android:maxLines="1"
+                android:textColor="@color/white"
+                android:textSize="@dimen/font_body"
+                android:textStyle="bold" />
 
-        <ImageView
+            <TextView
+                android:id="@+id/tvPage"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:accessibilityLiveRegion="polite"
+                android:textColor="@color/white"
+                android:textSize="@dimen/font_nav" />
+        </LinearLayout>
+
+        <ImageButton
             android:id="@+id/btnMore"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
+            android:layout_width="@dimen/touch_target_min"
+            android:layout_height="@dimen/touch_target_min"
             android:background="?attr/selectableItemBackgroundBorderless"
+            android:focusable="true"
             android:contentDescription="更多"
             android:padding="@dimen/space_12"
             android:src="@drawable/ic_more"
             app:tint="@color/white" />
+
     </LinearLayout>
 
     <!-- 底部悬浮：下载 / EXIF / 分享 -->
@@ -75,7 +83,7 @@
         android:layout_gravity="bottom"
         android:background="@color/liveview_scrim"
         android:orientation="vertical"
-        android:paddingVertical="14dp">
+        android:paddingVertical="@dimen/space_4">
 
         <!-- 下载进度 -->
         <ProgressBar
@@ -91,138 +99,180 @@
             android:progressBackgroundTint="@color/photo_scrim_track"
             android:visibility="gone" />
 
-        <LinearLayout
+        <HorizontalScrollView
+            android:id="@+id/previewActionsScroll"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:gravity="center"
-            android:orientation="horizontal">
-
-            <!-- F1：标记（星标），与相册网格标记同一数据源 -->
+            android:fillViewport="true"
+            android:scrollbars="horizontal">
             <LinearLayout
-                android:id="@+id/btnMark"
-                android:layout_width="0dp"
+                android:id="@+id/previewActions"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
                 android:gravity="center"
-                android:orientation="vertical">
+                android:orientation="horizontal">
 
-                <ImageView
-                    android:id="@+id/iconMark"
-                    android:layout_width="24dp"
-                    android:layout_height="24dp"
-                    android:contentDescription="标记"
-                    android:src="@drawable/ic_star"
-                    app:tint="@color/white" />
-
-                <TextView
-                    android:id="@+id/tvMarkLabel"
+                <!-- F1：标记（星标），与相册网格标记同一数据源 -->
+                <LinearLayout
+                    android:id="@+id/btnMark"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="@dimen/space_4"
-                    android:text="@string/tv_mark_label_text"
-                    android:textColor="@color/white"
-                    android:textSize="@dimen/font_nav" />
-            </LinearLayout>
+                    android:layout_weight="1"
+                    android:minWidth="@dimen/touch_target_primary"
+                    android:minHeight="@dimen/touch_target_primary"
+                    android:paddingHorizontal="@dimen/space_12"
+                    android:paddingVertical="@dimen/space_8"
+                    android:focusable="true"
+                    android:importantForAccessibility="yes"
+                    android:gravity="center"
+                    android:orientation="vertical">
 
-            <LinearLayout
-                android:id="@+id/btnDownload"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:gravity="center"
-                android:orientation="vertical">
+                    <ImageView
+                        android:id="@+id/iconMark"
+                        android:layout_width="24dp"
+                        android:layout_height="24dp"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/ic_star"
+                        app:tint="@color/white" />
 
-                <ImageView
-                    android:id="@+id/iconDownload"
-                    android:layout_width="24dp"
-                    android:layout_height="24dp"
-                    android:contentDescription="下载"
-                    android:src="@drawable/ic_download"
-                    app:tint="@color/white" />
+                    <TextView
+                        android:id="@+id/tvMarkLabel"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:importantForAccessibility="no"
+                        android:layout_marginTop="@dimen/space_4"
+                        android:text="@string/tv_mark_label_text"
+                        android:textColor="@color/white"
+                        android:textSize="@dimen/font_nav" />
+                </LinearLayout>
 
-                <TextView
-                    android:id="@+id/tvDownloadLabel"
+                <LinearLayout
+                    android:id="@+id/btnDownload"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="@dimen/space_4"
-                    android:text="@string/tv_download_label_text"
-                    android:textColor="@color/white"
-                    android:textSize="@dimen/font_nav" />
-            </LinearLayout>
+                    android:layout_weight="1"
+                    android:minWidth="@dimen/touch_target_primary"
+                    android:minHeight="@dimen/touch_target_primary"
+                    android:paddingHorizontal="@dimen/space_12"
+                    android:paddingVertical="@dimen/space_8"
+                    android:focusable="true"
+                    android:importantForAccessibility="yes"
+                    android:gravity="center"
+                    android:orientation="vertical">
 
-            <LinearLayout
-                android:id="@+id/btnExif"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:gravity="center"
-                android:orientation="vertical">
+                    <ImageView
+                        android:id="@+id/iconDownload"
+                        android:layout_width="24dp"
+                        android:layout_height="24dp"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/ic_download"
+                        app:tint="@color/white" />
 
-                <ImageView
-                    android:layout_width="24dp"
-                    android:layout_height="24dp"
-                    android:contentDescription="EXIF 信息"
-                    android:src="@drawable/ic_info"
-                    app:tint="@color/white" />
+                    <TextView
+                        android:id="@+id/tvDownloadLabel"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:importantForAccessibility="no"
+                        android:layout_marginTop="@dimen/space_4"
+                        android:text="@string/tv_download_label_text"
+                        android:textColor="@color/white"
+                        android:textSize="@dimen/font_nav" />
+                </LinearLayout>
 
-                <TextView
+                <LinearLayout
+                    android:id="@+id/btnExif"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="@dimen/space_4"
-                    android:text="EXIF"
-                    android:textColor="@color/white"
-                    android:textSize="@dimen/font_nav" />
-            </LinearLayout>
+                    android:layout_weight="1"
+                    android:minWidth="@dimen/touch_target_primary"
+                    android:minHeight="@dimen/touch_target_primary"
+                    android:paddingHorizontal="@dimen/space_12"
+                    android:paddingVertical="@dimen/space_8"
+                    android:focusable="true"
+                    android:importantForAccessibility="yes"
+                    android:gravity="center"
+                    android:orientation="vertical">
 
-            <LinearLayout
-                android:id="@+id/btnShare"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:gravity="center"
-                android:orientation="vertical">
+                    <ImageView
+                        android:layout_width="24dp"
+                        android:layout_height="24dp"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/ic_info"
+                        app:tint="@color/white" />
 
-                <ImageView
-                    android:layout_width="24dp"
-                    android:layout_height="24dp"
-                    android:contentDescription="分享"
-                    android:src="@drawable/ic_share"
-                    app:tint="@color/white" />
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:importantForAccessibility="no"
+                        android:layout_marginTop="@dimen/space_4"
+                        android:text="@string/album_preview_info"
+                        android:textColor="@color/white"
+                        android:textSize="@dimen/font_nav" />
+                </LinearLayout>
 
-                <TextView
+                <LinearLayout
+                    android:id="@+id/btnShare"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="@dimen/space_4"
-                    android:text="@string/txt_分享"
-                    android:textColor="@color/white"
-                    android:textSize="@dimen/font_nav" />
-            </LinearLayout>
+                    android:layout_weight="1"
+                    android:minWidth="@dimen/touch_target_primary"
+                    android:minHeight="@dimen/touch_target_primary"
+                    android:paddingHorizontal="@dimen/space_12"
+                    android:paddingVertical="@dimen/space_8"
+                    android:focusable="true"
+                    android:importantForAccessibility="yes"
+                    android:gravity="center"
+                    android:orientation="vertical">
 
-            <!-- 删除：与「标记 / 下载 / EXIF / 分享」同一套底栏按钮规范
-                 （24dp 图标 + 12sp 白字 + weight=1 等分）。 -->
-            <LinearLayout
-                android:id="@+id/btnDelete"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:gravity="center"
-                android:orientation="vertical">
+                    <ImageView
+                        android:layout_width="24dp"
+                        android:layout_height="24dp"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/ic_share"
+                        app:tint="@color/white" />
 
-                <ImageView
-                    android:layout_width="24dp"
-                    android:layout_height="24dp"
-                    android:contentDescription="删除"
-                    android:src="@drawable/ic_delete"
-                    app:tint="@color/white" />
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:importantForAccessibility="no"
+                        android:layout_marginTop="@dimen/space_4"
+                        android:text="@string/txt_分享"
+                        android:textColor="@color/white"
+                        android:textSize="@dimen/font_nav" />
+                </LinearLayout>
 
-                <TextView
+                <!-- 删除操作使用与其他预览操作一致的点击区域。 -->
+                <LinearLayout
+                    android:id="@+id/btnDelete"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="@dimen/space_4"
-                    android:text="@string/txt_删除"
-                    android:textColor="@color/white"
-                    android:textSize="@dimen/font_nav" />
+                    android:layout_weight="1"
+                    android:minWidth="@dimen/touch_target_primary"
+                    android:minHeight="@dimen/touch_target_primary"
+                    android:paddingHorizontal="@dimen/space_12"
+                    android:paddingVertical="@dimen/space_8"
+                    android:focusable="true"
+                    android:importantForAccessibility="yes"
+                    android:gravity="center"
+                    android:orientation="vertical">
+
+                    <ImageView
+                        android:layout_width="24dp"
+                        android:layout_height="24dp"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/ic_delete"
+                        app:tint="@color/white" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:importantForAccessibility="no"
+                        android:layout_marginTop="@dimen/space_4"
+                        android:text="@string/txt_删除"
+                        android:textColor="@color/white"
+                        android:textSize="@dimen/font_nav" />
+                </LinearLayout>
             </LinearLayout>
-        </LinearLayout>
+        </HorizontalScrollView>
     </LinearLayout>
 </FrameLayout>

@@ -2,10 +2,16 @@ package com.nikonlink.app.capture
 
 import com.nikonlink.app.shared.ui.ControlStates
 import com.nikonlink.app.shared.ui.NlFeedback
-import android.annotation.SuppressLint
+import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Outline
+import android.graphics.PointF
+import android.graphics.drawable.BitmapDrawable
 import android.os.Bundle
+import android.os.SystemClock
+import android.util.AttributeSet
 import android.util.TypedValue
+import android.view.GestureDetector
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.MotionEvent
@@ -13,12 +19,19 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.widget.LinearLayout
+import android.widget.FrameLayout
+import android.widget.Button
 import android.widget.PopupMenu
 import android.widget.TextView
+import androidx.core.view.AccessibilityDelegateCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
+import androidx.core.widget.NestedScrollView
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.lifecycleScope
-import com.google.android.material.bottomsheet.BottomSheetDialog
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.nikonlink.app.shared.ui.glass.DepthLift
 import com.nikonlink.app.MainActivity
 import com.nikonlink.app.shared.ui.glass.DockInset
@@ -35,7 +48,6 @@ import com.nikonlink.app.databinding.FragmentRemoteBinding
 import com.nikonlink.app.camera.liveview.CameraAfArea
 import com.nikonlink.app.camera.liveview.FocusTapMapper
 import com.nikonlink.app.camera.liveview.LiveViewHostRegistry
-import com.nikonlink.app.camera.liveview.LvFrame
 import com.nikonlink.app.camera.liveview.LvFrameDecoder
 import com.nikonlink.app.camera.liveview.LiveViewState
 import com.nikonlink.app.camera.liveview.LiveViewActivity
@@ -58,7 +70,7 @@ import com.nikonlink.app.shared.ui.Motion
 
 /**
  * Tab3 遥控拍摄（黑白极简）
- * 实时监看 2/3 + 参数滚轮选择器 + 快门户（按压内陷+闪白）
+ * 按内容可用宽高排列取景与操作面板，快门固定，辅助操作可滚动。
  * 视频模式：录制按钮 + 实心圆点时长标识（灰度）
  */
 @AndroidEntryPoint
@@ -67,7 +79,7 @@ class RemoteFragment : Fragment(), GlassInsetAware {
     private var _binding: FragmentRemoteBinding? = null
     private val binding get() = _binding!!
 
-    /** 本页是固定布局（监看 2/3 + 参数 1/3），dock 悬浮时整块内容抬起来让位即可 */
+    /** 导航让位计入根布局 padding，测量时使用扣除后的实际内容尺寸。 */
     private var dockInset: DockInset? = null
 
     private val viewModel: RemoteShootingViewModel by viewModels()
@@ -85,6 +97,7 @@ class RemoteFragment : Fragment(), GlassInsetAware {
     private var videoMode = false
     private var recording = false
     private var recordTimerJob: Job? = null
+    private var recordingStartedAt = 0L
 
     /**
      * B1：帧解码器。遥控页与全屏页是**同一条渲染链**（Manager 单例出帧 → 各自上屏），
@@ -113,6 +126,17 @@ class RemoteFragment : Fragment(), GlassInsetAware {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+        videoMode = savedInstanceState?.getBoolean(STATE_VIDEO_MODE) ?: videoMode
+        recordingStartedAt = savedInstanceState?.getLong(STATE_RECORDING_STARTED_AT) ?: recordingStartedAt
+        if (viewModel.shootingState.value in listOf(
+                ShootingState.VIDEO_PREPARING, ShootingState.VIDEO_RECORDING
+            )) videoMode = true
+        if (viewModel.shootingState.value != ShootingState.VIDEO_RECORDING) recordingStartedAt = 0L
+        binding.viewGrid.visibility =
+            if (savedInstanceState?.getBoolean(STATE_GRID_ENABLED) == true) View.VISIBLE else View.GONE
+        paramCells.clear()
+        paramCellContainers.clear()
+        modeCell = null
         dockInset = DockInset(binding.root)
         applyDockSpace()
         styleModeSlot()
@@ -125,6 +149,8 @@ class RemoteFragment : Fragment(), GlassInsetAware {
         setupLiveViewArea()
         setupParamRow()
         setupShutter()
+        setupAccessibility()
+        setVideoMode(videoMode, animated = false)
         observe()
         // 初始按当前连接状态置灰「模式」入口（未连接时不可点）
         updateModeCellState()
@@ -132,8 +158,40 @@ class RemoteFragment : Fragment(), GlassInsetAware {
         viewModel.refreshStatus()
         paramsViewModel.readAll()
         // 模块 2：页面可见期间开启 0x500E 快轮询，机身拨盘切模式 ≤500ms 同步到 UI
-        paramsViewModel.startModeWatch()
+        if (!isHidden) paramsViewModel.startModeWatch()
         setupDisplayModeChip()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean(STATE_VIDEO_MODE, videoMode)
+        outState.putLong(STATE_RECORDING_STARTED_AT, recordingStartedAt)
+        outState.putBoolean(STATE_GRID_ENABLED, _binding?.viewGrid?.visibility == View.VISIBLE)
+        super.onSaveInstanceState(outState)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        _binding?.root?.requestLayout()
+    }
+
+    private fun setupAccessibility() {
+        val buttonDelegate = object : AccessibilityDelegateCompat() {
+            override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfoCompat) {
+                super.onInitializeAccessibilityNodeInfo(host, info)
+                info.className = Button::class.java.name
+            }
+        }
+        listOf(
+            binding.btnModePhoto, binding.btnModeVideo, binding.chipDisplayMode,
+            binding.btnFullscreenLv, binding.btnHistogram, binding.btnGrid,
+            binding.btnRefreshParams, binding.btnTimer, binding.btnShutter,
+            binding.btnModeAction, binding.btnModeActionArrow
+        ).forEach { button ->
+            button.isFocusable = true
+            ViewCompat.setAccessibilityDelegate(button, buttonDelegate)
+        }
+        binding.btnTimer.contentDescription = getString(R.string.remote_capture_timer)
+        binding.ivShutterIcon.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
 
     /**
@@ -176,8 +234,9 @@ class RemoteFragment : Fragment(), GlassInsetAware {
     /** 收起态标签：只显示模式名（不带括号说明） */
     private fun renderDisplayModeChip() {
         val remote = settings.remoteDisplayMode == AppSettings.DISPLAY_MODE_REMOTE
-        binding.chipDisplayMode.text =
-            if (remote) "遥控画面 ▾" else "联动画面 ▾"
+        val label = if (remote) "遥控画面" else "联动画面"
+        binding.chipDisplayMode.text = "$label ▾"
+        binding.chipDisplayMode.contentDescription = getString(R.string.remote_capture_display_mode, label)
     }
 
     /** 模块 2：Tab 隐藏/显示与模式快轮询联动（MainActivity 四 Fragment 常驻，hide/show 不走 onPause） */
@@ -204,16 +263,13 @@ class RemoteFragment : Fragment(), GlassInsetAware {
 
     /**
      * B1：按取景窗实际显示尺寸设解码目标（遥控页是内嵌小窗，降采样收益比全屏页更大）。
-     * 视图未测量完时挂到下一帧再取，避免拿到 0 退化成全尺寸解码。
+     * 首次布局及后续尺寸变化统一更新，隐藏期间无需循环投递回调。
      */
     private fun updateDecodeTargetSize() {
         val view = _binding?.ivLiveView ?: return
         val w = view.width
         val h = view.height
-        if (w <= 0 || h <= 0) {
-            view.post { updateDecodeTargetSize() }
-            return
-        }
+        if (w <= 0 || h <= 0) return
         frameDecoder?.setTargetSize(w, h)
     }
 
@@ -227,8 +283,13 @@ class RemoteFragment : Fragment(), GlassInsetAware {
         // A5：不再在此停流——与全屏页同一口径，停流交给 ViewModel.onCleared 判定宿主任期。
         // 本页切离时的停流走 onHiddenChanged（释放 PTP 通道，防断联），那条路径保留。
         recordTimerJob?.cancel()
+        recordTimerJob = null
+        recording = false
+        paramCells.clear()
+        paramCellContainers.clear()
+        modeCell = null
         modePillLayoutListener = null
-        lvBottomPx = -1
+        focusIndicatorToken++
         _binding = null
     }
 
@@ -252,10 +313,9 @@ class RemoteFragment : Fragment(), GlassInsetAware {
             liveViewViewModel.startLiveView()
         }
 
-        // 画面按帧比例定高，容器下限跟着画面走（见 applyLvBottomReserve）。
-        // 首帧到达、旋屏、分屏改宽都会让画面高度变化，这里统一接住。
-        binding.ivLiveView.addOnLayoutChangeListener { _, _, _, _, height, _, _, _, _ ->
-            if (height > 0) applyLvBottomReserve()
+        binding.ivLiveView.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            updateDecodeTargetSize()
+            updatePreviewOverlays()
         }
 
         binding.btnFullscreenLv.pressEffect()
@@ -285,9 +345,13 @@ class RemoteFragment : Fragment(), GlassInsetAware {
             val on = binding.viewGrid.visibility != View.VISIBLE
             binding.viewGrid.visibility = if (on) View.VISIBLE else View.GONE
             binding.btnGrid.alpha = if (on) 1f else 0.55f
+            ViewCompat.setStateDescription(binding.btnGrid, if (on) "已开启" else "已关闭")
+            updatePreviewOverlays()
             NlFeedback.show(requireContext(), if (on) "已开启构图网格" else "已关闭构图网格")
         }
         binding.btnGrid.alpha = if (binding.viewGrid.visibility == View.VISIBLE) 1f else 0.55f
+        ViewCompat.setStateDescription(binding.btnGrid,
+            if (binding.viewGrid.visibility == View.VISIBLE) "已开启" else "已关闭")
 
         // 参数看着不动时的自救入口：重读一次机身参数，不必退出页面重进
         binding.btnRefreshParams.pressEffect()
@@ -296,21 +360,30 @@ class RemoteFragment : Fragment(), GlassInsetAware {
             NlFeedback.show(requireContext(), "正在重新读取机身参数")
         }
 
-        // 点击画面选择对焦点（淡入淡出动效）。
-        // Fix: 旧版直接 event.x/view.width 归一化，把 fitCenter 黑边算进坐标，
-        // 实际对焦点与点击位置系统性偏移；统一走 FocusTapMapper（含缩放还原）
-        binding.ivLiveView.setOnTouchListener { v, event ->
-            if (event.action == MotionEvent.ACTION_UP &&
-                liveViewViewModel.liveViewState.value == LiveViewState.RUNNING
-            ) {
-                val tap = FocusTapMapper.mapToNormalized(binding.ivLiveView, event.x, event.y)
+        // 手势识别排除拖动和多指触摸。TalkBack / 键盘点击时对焦画面中央。
+        var focusTap: PointF? = null
+        binding.ivLiveView.contentDescription = getString(R.string.remote_capture_focus_hint)
+        binding.ivLiveView.setOnClickListener {
+            if (liveViewViewModel.liveViewState.value == LiveViewState.RUNNING) {
+                val image = binding.ivLiveView
+                val point = focusTap ?: PointF(image.width / 2f, image.height / 2f)
+                val tap = FocusTapMapper.mapToNormalized(image, point.x, point.y)
                 if (tap != null) {
                     liveViewViewModel.touchFocus(tap.x, tap.y)
-                    showFocusIndicator(event.x, event.y)
+                    showFocusIndicator(image.left + point.x, image.top + point.y)
                 }
             }
-            true
         }
+        val detector = GestureDetector(requireContext(), object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(event: MotionEvent) = true
+            override fun onSingleTapUp(event: MotionEvent): Boolean {
+                focusTap = PointF(event.x, event.y)
+                binding.ivLiveView.performClick()
+                focusTap = null
+                return true
+            }
+        })
+        binding.ivLiveView.setOnTouchListener { _, event -> detector.onTouchEvent(event) }
     }
 
     /**
@@ -325,55 +398,28 @@ class RemoteFragment : Fragment(), GlassInsetAware {
     private fun applyHistogramToggle(enabled: Boolean) {
         binding.viewHistogram.visibility = if (enabled) View.VISIBLE else View.GONE
         binding.btnHistogram.alpha = if (enabled) 1f else 0.55f
+        ViewCompat.setStateDescription(binding.btnHistogram, if (enabled) "已开启" else "已关闭")
         if (!enabled) binding.viewHistogram.clear()
-        applyLvBottomReserve()
+        binding.root.requestLayout()
     }
 
-    /** 已应用到取景框的下限像素值，用于去重（布局监听每帧都会回调） */
-    private var lvBottomPx = -1
-
-    /**
-     * 取景框下限跟着画面走：直方图开着才在画面下方留出它那条，关掉就收回。
-     *
-     * 为什么不用 XML 里的固定值：fitCenter 下画面高度只由画面宽度决定，
-     * 固定下限（上一版 272dp）比 3:2 画面高出一截，多出来的是一条纯黑死带
-     * （真机量得 192px = 58dp）—— 网格线按整框铺所以跟着跑偏，用户读成「画面上下被裁」。
-     * 那条带还不够直方图站：量得直方图顶边压在画面底边上方 8dp，等于又吃掉一截画面。
-     * 没帧时画面高为 0，退回 `remote_lv_min_h` 兜住空态，开始监看按钮仍有落点。
-     */
-    private fun applyLvBottomReserve() {
+    /** fitCenter 的黑边不参与网格和 AF 坐标，尺寸变化时重新投影覆盖层。 */
+    private fun updatePreviewOverlays() {
         val b = _binding ?: return
-        val floor = resources.getDimensionPixelSize(R.dimen.remote_lv_min_h)
-        val pictureH = b.ivLiveView.height
-        val reserve = if (b.viewHistogram.visibility == View.VISIBLE) {
-            resources.getDimensionPixelSize(R.dimen.remote_lv_hist_reserve)
-        } else {
-            0
+        val rect = FocusTapMapper.displayedImageRect(b.ivLiveView) ?: return
+        val lp = b.viewGrid.layoutParams as FrameLayout.LayoutParams
+        val width = rect.width().toInt()
+        val height = rect.height().toInt()
+        val left = (b.ivLiveView.left + rect.left).toInt()
+        val top = (b.ivLiveView.top + rect.top).toInt()
+        if (lp.width != width || lp.height != height || lp.leftMargin != left || lp.topMargin != top) {
+            lp.width = width
+            lp.height = height
+            lp.leftMargin = left
+            lp.topMargin = top
+            b.viewGrid.layoutParams = lp
         }
-        val target = if (pictureH > 0) pictureH + reserve else floor
-        // 网格线只铺画面那一段：原来是 match_parent，框里一旦留出直方图那条，
-        // 三分线就落到画面外，构图辅助对不上取景内容。
-        val gridLp = b.viewGrid.layoutParams
-        val gridH = if (pictureH > 0) pictureH else ViewGroup.LayoutParams.MATCH_PARENT
-        if (gridLp != null && gridLp.height != gridH) {
-            gridLp.height = gridH
-            b.viewGrid.requestLayout()
-        }
-        if (target == lvBottomPx) return
-        lvBottomPx = target
-        // 必须显式定高，不能只设 minimumHeight：
-        // 容器里还有 viewFlash / viewGrid 两个 match_parent 子视图，当容器自身是
-        // wrap_content 时，FrameLayout 会把 match_parent 子视图按「可用高度」测量，
-        // 于是一闪白（快门）或开网格就把整个取景框撑到页面剩余高度——真机看到的是
-        // 画面停在顶部、下半屏全黑、按钮居中，像是「监看框被瞬间拉长到全屏」。
-        // 给容器一个由画面高度算出的精确高度后，match_parent 子视图只能填满该高度。
-        // 有帧时清掉 XML 的 272dp 下限，否则它会比 3:2 画面高出一小条、底部留黑带。
-        b.liveContainer.minimumHeight = if (pictureH > 0) 0 else floor
-        val lp = b.liveContainer.layoutParams
-        if (lp.height != target) {
-            lp.height = target
-            b.liveContainer.layoutParams = lp
-        }
+        liveViewViewModel.cameraAfArea.value?.let { showCameraAfIndicator(it) }
     }
 
     /** 点击框的隐藏令牌：相机回显更新位置时，旧框的 900ms 收尾不能把新框一起收掉 */
@@ -396,11 +442,18 @@ class RemoteFragment : Fragment(), GlassInsetAware {
     private fun showFocusIndicatorAt(x: Float, y: Float, holdMs: Long, animate: Boolean) {
         if (_binding == null) return
         val token = ++focusIndicatorToken
-        val size = dp(56f)
+        val size = minOf(dp(56f), binding.ivLiveView.width.toFloat(), binding.ivLiveView.height.toFloat())
+        if (size <= 0f) return
         val indicator = binding.viewFocusIndicator
+        val params = indicator.layoutParams
+        if (params.width != size.toInt() || params.height != size.toInt()) {
+            params.width = size.toInt()
+            params.height = size.toInt()
+            indicator.layoutParams = params
+        }
         indicator.animate().cancel()
-        indicator.translationX = (x - size / 2).coerceIn(0f, binding.liveContainer.width - size)
-        indicator.translationY = (y - size / 2).coerceIn(0f, binding.liveContainer.height - size)
+        indicator.translationX = (x - size / 2).coerceIn(0f, (binding.liveContainer.width - size).coerceAtLeast(0f))
+        indicator.translationY = (y - size / 2).coerceIn(0f, (binding.ivLiveView.height - size).coerceAtLeast(0f))
         indicator.visibility = View.VISIBLE
         if (animate) {
             indicator.alpha = 0f
@@ -444,7 +497,11 @@ class RemoteFragment : Fragment(), GlassInsetAware {
 
             // 订阅参数值刷新
             viewLifecycleOwner.lifecycleScope.launch {
-                flow.collect { param -> cell.second.text = param.currentValue.ifBlank { "--" } }
+                flow.collect { param ->
+                    val value = param.currentValue.ifBlank { "--" }
+                    cell.second.text = value
+                    cell.first.contentDescription = "$label，$value"
+                }
             }
         }
     }
@@ -469,12 +526,23 @@ class RemoteFragment : Fragment(), GlassInsetAware {
             gravity = Gravity.CENTER
             setBackgroundResource(R.drawable.bg_info_grid_item)
             setPadding(dp(16f).toInt(), dp(6f).toInt(), dp(16f).toInt(), dp(6f).toInt())
+            minimumWidth = resources.getDimensionPixelSize(R.dimen.touch_target_min)
+            minimumHeight = resources.getDimensionPixelSize(R.dimen.touch_target_primary)
+            isFocusable = true
+            labelView.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            valueView.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
             )
             addView(labelView)
             addView(valueView)
         }
+        ViewCompat.setAccessibilityDelegate(cell, object : AccessibilityDelegateCompat() {
+            override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfoCompat) {
+                super.onInitializeAccessibilityNodeInfo(host, info)
+                info.className = Button::class.java.name
+            }
+        })
         cell.pressEffect()
         return cell to valueView
     }
@@ -569,7 +637,6 @@ class RemoteFragment : Fragment(), GlassInsetAware {
         val labels = modes.map { it.second }.toTypedArray()
         NlGlass.dialog(requireContext())
             .setTitle("拍摄模式（远程切换）")
-            .setMessage("当前: ${current.currentValue.ifBlank { "--" }}")
             .setSingleChoiceItems(labels, checkedIndex) { dialog, which ->
                 if (modeSwitching) return@setSingleChoiceItems
                 dialog.dismiss()
@@ -685,7 +752,19 @@ class RemoteFragment : Fragment(), GlassInsetAware {
         if (displayValues.isEmpty() || displayValues.size != rawValues.size) return
         val dialog = NlGlass.sheet(requireContext())
         val pickerBinding = DialogParamPickerBinding.inflate(layoutInflater)
-        dialog.setContentView(pickerBinding.root)
+        // 拍摄页自己的滚轮弹层随大字和键盘滚动，保留原参数绑定与提交逻辑。
+        val scroll = NestedScrollView(requireContext()).apply {
+            isFillViewport = true
+            addView(pickerBinding.root)
+        }
+        dialog.setContentView(scroll)
+        listOf(pickerBinding.etManualInput, pickerBinding.btnManualApply, pickerBinding.btnPickerConfirm)
+            .forEach { control ->
+                control.minimumHeight = resources.getDimensionPixelSize(R.dimen.touch_target_min)
+                control.layoutParams.height = ViewGroup.LayoutParams.WRAP_CONTENT
+            }
+        pickerBinding.btnPickerConfirm.minimumHeight = resources.getDimensionPixelSize(R.dimen.touch_target_primary)
+        pickerBinding.numberPicker.contentDescription = title
 
         pickerBinding.tvPickerTitle.text = title
         pickerBinding.tvPickerCurrent.text = buildString {
@@ -755,7 +834,6 @@ class RemoteFragment : Fragment(), GlassInsetAware {
 
     // ---------------- 快门户 ----------------
 
-    @SuppressLint("ClickableViewAccessibility")
     private fun setupShutter() {
         // 照片 / 视频模式切换
         binding.btnModePhoto.pressEffect()
@@ -763,25 +841,9 @@ class RemoteFragment : Fragment(), GlassInsetAware {
         binding.btnModeVideo.pressEffect()
         binding.btnModeVideo.setOnClickListener { setVideoMode(true) }
 
-        // 快门：按压内陷 + 闪白反馈
-        binding.btnShutter.setOnTouchListener { v, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    v.animate().scaleX(0.9f).scaleY(0.9f).setDuration(Motion.INSTANT).start()
-                    true
-                }
-                MotionEvent.ACTION_UP -> {
-                    v.animate().scaleX(1f).scaleY(1f).setDuration(Motion.FAST).start()
-                    onShutterPressed()
-                    true
-                }
-                MotionEvent.ACTION_CANCEL -> {
-                    v.animate().scaleX(1f).scaleY(1f).setDuration(Motion.FAST).start()
-                    true
-                }
-                else -> false
-            }
-        }
+        // 原生 click 路径覆盖触摸、TalkBack 与键盘，按压动画遵循系统动效设置。
+        binding.btnShutter.pressEffect()
+        binding.btnShutter.setOnClickListener { onShutterPressed() }
 
         // 定时拍摄
         binding.btnTimer.pressEffect()
@@ -877,6 +939,7 @@ class RemoteFragment : Fragment(), GlassInsetAware {
         } else {
             "间隔拍摄"
         }
+        ViewCompat.setStateDescription(binding.btnModeActionArrow, binding.btnModeAction.text)
     }
 
     private fun showIntervalDialog() {
@@ -909,20 +972,22 @@ class RemoteFragment : Fragment(), GlassInsetAware {
     }
 
     private fun onShutterPressed() {
+        val state = viewModel.shootingState.value
+        if (state == ShootingState.CAPTURING || state == ShootingState.VIDEO_PREPARING) return
         // PRD D3：B 门曝光中快门按钮语义 = 结束曝光（计时继续，其余参数控件已禁用）
-        if (viewModel.shootingState.value == ShootingState.BULB_EXPOSING) {
+        if (state == ShootingState.BULB_EXPOSING) {
             viewLifecycleOwner.lifecycleScope.launch { viewModel.bulbStop() }
             return
         }
-        if (videoMode) {
-            if (!recording) {
-                viewModel.startVideo()
-            } else {
-                viewModel.stopVideo()
-            }
+        if (state == ShootingState.VIDEO_RECORDING) {
+            viewModel.stopVideo()
             return
         }
-        flashScreen()
+        if (videoMode) {
+            viewModel.startVideo()
+            return
+        }
+        if (UiFlags.pressMotionEnabled(requireContext())) flashScreen()
         viewModel.capture()
     }
 
@@ -981,6 +1046,8 @@ class RemoteFragment : Fragment(), GlassInsetAware {
     /** 切换器的视觉状态：滑块落位 + 两个标签的字色（选中=黑底白字） */
     private fun renderModeToggle(animated: Boolean) {
         layoutModeIndicator(animated)
+        binding.btnModePhoto.isSelected = !videoMode
+        binding.btnModeVideo.isSelected = videoMode
         binding.btnModePhoto.setTextColor(
             resources.getColor(if (!videoMode) R.color.on_primary else R.color.text_primary, null)
         )
@@ -1013,20 +1080,51 @@ class RemoteFragment : Fragment(), GlassInsetAware {
     private fun setVideoMode(video: Boolean, animated: Boolean = true) {
         videoMode = video
         renderModeToggle(animated)
+        binding.tvRemoteStatus.text = shootingStatus(viewModel.shootingState.value)
         if (video) {
-            binding.ivShutterIcon.setImageResource(R.drawable.ic_record_dot)
-            binding.ivShutterIcon.setColorFilter(resources.getColor(R.color.white, null))
             // 视频模式无对应“视频场景”PTP 能力，隐藏该按钮避免空操作；
             // 右侧下拉箭头与主体同属分体按钮，一并隐藏（2026-09-07 反馈）
             binding.btnModeAction.visibility = View.GONE
             binding.btnModeActionArrow.visibility = View.GONE
         } else {
-            binding.ivShutterIcon.setImageResource(R.drawable.ic_shutter_white)
-            binding.ivShutterIcon.clearColorFilter()
             binding.btnModeAction.visibility = View.VISIBLE
             binding.btnModeActionArrow.visibility = View.VISIBLE
             renderActionModeLabel()
         }
+        renderShutterState()
+    }
+
+    private fun shootingStatus(state: ShootingState): String = when (state) {
+        ShootingState.IDLE -> if (videoMode) "视频就绪" else "拍摄就绪"
+        ShootingState.CAPTURING -> "拍摄中"
+        ShootingState.TIMER_COUNTDOWN -> "倒计时"
+        ShootingState.INTERVAL_SHOOTING -> "间隔拍摄中"
+        ShootingState.BULB_EXPOSING -> "B门曝光中"
+        ShootingState.VIDEO_PREPARING -> "正在启动监看…"
+        ShootingState.VIDEO_RECORDING -> "录制中"
+    }
+
+    private fun renderShutterState() {
+        val state = viewModel.shootingState.value
+        val label = when (state) {
+            ShootingState.BULB_EXPOSING -> getString(R.string.remote_capture_end_bulb)
+            ShootingState.VIDEO_RECORDING -> getString(R.string.remote_capture_stop_recording)
+            ShootingState.VIDEO_PREPARING -> getString(R.string.remote_capture_preparing_recording)
+            else -> getString(if (videoMode) R.string.remote_capture_start_recording else R.string.remote_capture_take_photo)
+        }
+        binding.btnShutter.contentDescription = label
+        ViewCompat.setStateDescription(binding.btnShutter, shootingStatus(state))
+        ControlStates.setEnabled(binding.btnShutter,
+            state != ShootingState.CAPTURING && state != ShootingState.VIDEO_PREPARING)
+        val modeEnabled = state == ShootingState.IDLE
+        ControlStates.setEnabled(binding.btnModePhoto, modeEnabled)
+        ControlStates.setEnabled(binding.btnModeVideo, modeEnabled)
+        val icon = when (state) {
+            ShootingState.VIDEO_RECORDING, ShootingState.BULB_EXPOSING -> R.drawable.ic_lv_stop
+            else -> if (videoMode) R.drawable.ic_record_dot else R.drawable.ic_shutter_white
+        }
+        binding.ivShutterIcon.setImageResource(icon)
+        binding.ivShutterIcon.setColorFilter(resources.getColor(R.color.on_primary, null))
     }
 
     // ---------------- 状态订阅 ----------------
@@ -1035,20 +1133,33 @@ class RemoteFragment : Fragment(), GlassInsetAware {
         // 监看帧渲染：跳过 Nikon 头部定位 SOI、解码、降采样，全部交给解码器。
         // 与全屏页同一条渲染链（B1 必须两页同改同验），这里只做投递。
         viewLifecycleOwner.lifecycleScope.launch {
-            liveViewViewModel.cameraAfArea.collect { area ->
-                if (area != null) showCameraAfIndicator(area)
-            }
-        }
-
-        viewLifecycleOwner.lifecycleScope.launch {
-            liveViewViewModel.latestFrame.collect { frame ->
-                frameDecoder?.submit(frame.data)
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch {
+                    liveViewViewModel.cameraAfArea.collect { area ->
+                        if (!isHidden && area != null) showCameraAfIndicator(area)
+                    }
+                }
+                launch {
+                    liveViewViewModel.latestFrame.collect { frame ->
+                        if (!isHidden) frameDecoder?.submit(frame.data)
+                    }
+                }
             }
         }
 
         frameDecoder = LvFrameDecoder(viewLifecycleOwner.lifecycleScope) { bitmap ->
             val b = _binding ?: return@LvFrameDecoder
+            if (isHidden || !viewLifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                return@LvFrameDecoder
+            }
+            val previous = (b.ivLiveView.drawable as? BitmapDrawable)?.bitmap
+            val geometryChanged = previous == null ||
+                previous.width != bitmap.width || previous.height != bitmap.height
             b.ivLiveView.setImageBitmap(bitmap)
+            if (geometryChanged) {
+                b.root.requestLayout()
+                updatePreviewOverlays()
+            }
             // 优化项 4：直方图与取景画面同一帧刷新，不存在时延差。
             // 开关关闭时整段跳过——降采样统计本身也不跑，零额外开销。
             if (settings.histogramEnabled) b.viewHistogram.setFrame(bitmap)
@@ -1061,7 +1172,14 @@ class RemoteFragment : Fragment(), GlassInsetAware {
                 binding.btnStartLv.visibility =
                     if (state == LiveViewState.RUNNING) View.GONE else View.VISIBLE
                 binding.btnStartLv.text =
-                    if (state == LiveViewState.ERROR) "重试监看" else "开始监看"
+                    when (state) {
+                        LiveViewState.ERROR -> "重试监看"
+                        LiveViewState.STARTING -> "正在启动…"
+                        else -> "开始监看"
+                    }
+                ControlStates.setEnabled(binding.btnStartLv, state != LiveViewState.STARTING)
+                binding.ivLiveView.isFocusable = state == LiveViewState.RUNNING
+                binding.ivLiveView.isClickable = state == LiveViewState.RUNNING
                 binding.tvLvConn.text = when (state) {
                     LiveViewState.RUNNING -> "监看中"
                     LiveViewState.STARTING -> "启动中"
@@ -1107,7 +1225,10 @@ class RemoteFragment : Fragment(), GlassInsetAware {
                 val show = lv >= 0
                 binding.ivLvBattery.visibility = if (show) View.VISIBLE else View.GONE
                 binding.tvLvBattery.visibility = if (show) View.VISIBLE else View.GONE
-                if (show) binding.tvLvBattery.text = "$lv%"
+                if (show) {
+                    binding.tvLvBattery.text = "$lv%"
+                    binding.tvLvBattery.contentDescription = "相机电量百分之$lv"
+                }
             }
         }
         viewLifecycleOwner.lifecycleScope.launch {
@@ -1115,25 +1236,25 @@ class RemoteFragment : Fragment(), GlassInsetAware {
                 val show = n >= 0
                 binding.ivLvShots.visibility = if (show) View.VISIBLE else View.GONE
                 binding.tvLvShots.visibility = if (show) View.VISIBLE else View.GONE
-                if (show) binding.tvLvShots.text = "$n 张"
+                if (show) {
+                    binding.tvLvShots.text = "$n 张"
+                    binding.tvLvShots.contentDescription = "剩余可拍$n 张"
+                }
             }
         }
 
         // 拍摄状态 / 计数
         viewLifecycleOwner.lifecycleScope.launch {
             viewModel.shootingState.collect { state ->
-                binding.tvRemoteStatus.text = when (state) {
-                    ShootingState.IDLE -> if (videoMode) "视频就绪" else "拍摄就绪"
-                    ShootingState.CAPTURING -> "拍摄中"
-                    ShootingState.TIMER_COUNTDOWN -> "倒计时"
-                    ShootingState.INTERVAL_SHOOTING -> "间隔拍摄中"
-                    ShootingState.BULB_EXPOSING -> "B门曝光中"
-                    ShootingState.VIDEO_PREPARING -> "正在启动监看…"
-                    ShootingState.VIDEO_RECORDING -> "录制中"
-                }
+                binding.tvRemoteStatus.accessibilityLiveRegion =
+                    if (state == ShootingState.BULB_EXPOSING || state == ShootingState.TIMER_COUNTDOWN) {
+                        View.ACCESSIBILITY_LIVE_REGION_NONE
+                    } else View.ACCESSIBILITY_LIVE_REGION_POLITE
+                binding.tvRemoteStatus.text = shootingStatus(state)
                 // PRD D3：B 门曝光中禁用参数控件与其它拍摄入口，快门按钮转为「结束曝光」
                 val bulbBusy = state == ShootingState.BULB_EXPOSING
                 applyBulbLock(bulbBusy)
+                renderShutterState()
                 val nowRecording = state == ShootingState.VIDEO_RECORDING
                 if (nowRecording != recording) {
                     recording = nowRecording
@@ -1193,9 +1314,11 @@ class RemoteFragment : Fragment(), GlassInsetAware {
         paramCellContainers.forEach { cell ->
             ControlStates.setEnabled(cell, !busy)
         }
-        listOf(binding.btnTimer, binding.btnModeAction, binding.btnModePhoto, binding.btnModeVideo)
+        val state = viewModel.shootingState.value
+        val videoBusy = state == ShootingState.VIDEO_PREPARING || state == ShootingState.VIDEO_RECORDING
+        listOf(binding.btnTimer, binding.btnModeAction, binding.btnModeActionArrow, binding.chipDisplayMode)
             .forEach { view ->
-                ControlStates.setEnabled(view, !busy)
+                ControlStates.setEnabled(view, !busy && !videoBusy)
             }
         // B 门锁定变化影响「模式」入口可用性（连接/切换态不变，仅叠加 busy）
         updateModeCellState()
@@ -1204,11 +1327,13 @@ class RemoteFragment : Fragment(), GlassInsetAware {
         }
     }
 
-    private fun startRecordTimer() {        binding.layoutRecordBadge.visibility = View.VISIBLE
-        val startAt = System.currentTimeMillis()
+    private fun startRecordTimer() {
+        recordTimerJob?.cancel()
+        binding.layoutRecordBadge.visibility = View.VISIBLE
+        if (recordingStartedAt == 0L) recordingStartedAt = SystemClock.elapsedRealtime()
         recordTimerJob = viewLifecycleOwner.lifecycleScope.launch {
             while (isActive) {
-                val sec = ((System.currentTimeMillis() - startAt) / 1000).toInt()
+                val sec = ((SystemClock.elapsedRealtime() - recordingStartedAt) / 1000).toInt()
                 binding.tvRecordTime.text =
                     String.format("%02d:%02d", sec / 60, sec % 60)
                 delay(500)
@@ -1219,6 +1344,7 @@ class RemoteFragment : Fragment(), GlassInsetAware {
     private fun stopRecordTimer() {
         recordTimerJob?.cancel()
         recordTimerJob = null
+        recordingStartedAt = 0L
         binding.layoutRecordBadge.visibility = View.GONE
     }
 
@@ -1229,5 +1355,71 @@ class RemoteFragment : Fragment(), GlassInsetAware {
     private fun formatClock(ms: Long): String {
         val sec = ms / 1000
         return String.format("%02d:%02d", sec / 60, sec % 60)
+    }
+
+    private companion object {
+        const val STATE_VIDEO_MODE = "remote_video_mode"
+        const val STATE_RECORDING_STARTED_AT = "remote_recording_started_at"
+        const val STATE_GRID_ENABLED = "remote_grid_enabled"
+    }
+}
+
+/** 仅供拍摄页使用。扣除导航 padding 后测量，分屏、侧栏和横竖屏共用同一布局。 */
+class RemoteCaptureLayout @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null
+) : LinearLayout(context, attrs) {
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val width = (MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight).coerceAtLeast(0)
+        val height = (MeasureSpec.getSize(heightMeasureSpec) - paddingTop - paddingBottom).coerceAtLeast(0)
+        val density = resources.displayMetrics.density
+        val gap = (8 * density).toInt()
+        val largeText = GlassTokens.largeFont(context)
+        val sideBySide = width >= (if (largeText) 640 else 600) * density ||
+            (width >= 400 * density && width > height * 1.15f)
+        orientation = if (sideBySide) HORIZONTAL else VERTICAL
+
+        val live = findViewById<FrameLayout>(R.id.liveContainer)
+        val panel = findViewById<LinearLayout>(R.id.controlsPanel)
+        val image = findViewById<android.widget.ImageView>(R.id.ivLiveView)
+        val histogram = findViewById<View>(R.id.viewHistogram)
+        val reserve = if (histogram.visibility == VISIBLE) {
+            resources.getDimensionPixelSize(R.dimen.remote_lv_hist_reserve)
+        } else 0
+        val imageParams = image.layoutParams as FrameLayout.LayoutParams
+        if (imageParams.bottomMargin != reserve) {
+            imageParams.bottomMargin = reserve
+            image.layoutParams = imageParams
+        }
+
+        val panelWidth = if (sideBySide) {
+            minOf(((if (largeText) 288 else 256) * density).toInt(), width / 2)
+        } else width
+        val liveWidth = if (sideBySide) (width - panelWidth - gap).coerceAtLeast(0) else width
+        val picture = image.drawable
+        val aspect = if (picture != null && picture.intrinsicWidth > 0 && picture.intrinsicHeight > 0) {
+            picture.intrinsicWidth.toFloat() / picture.intrinsicHeight
+        } else 1.5f
+        // 紧凑高度先保留快门和至少一段可滚动控制，取景区承担缩小。
+        val liveHeight = if (sideBySide) minOf(height, (liveWidth / aspect).toInt() + reserve) else {
+            minOf(
+                (width / aspect).toInt() + reserve,
+                (height * 0.48f).toInt(),
+                (height - (148 * density).toInt() - gap).coerceAtLeast(0)
+            )
+        }
+        val liveParams = live.layoutParams as LayoutParams
+        liveParams.width = liveWidth
+        liveParams.height = liveHeight
+        liveParams.weight = 0f
+        liveParams.gravity = if (sideBySide) Gravity.CENTER_VERTICAL else Gravity.NO_GRAVITY
+        val panelParams = panel.layoutParams as LayoutParams
+        panelParams.width = panelWidth
+        panelParams.height = if (sideBySide) height else (height - liveHeight - gap).coerceAtLeast(0)
+        panelParams.weight = 0f
+        panelParams.marginStart = if (sideBySide) gap else 0
+        panelParams.topMargin = if (sideBySide) 0 else gap
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 }

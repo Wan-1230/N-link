@@ -1,6 +1,7 @@
 package com.nikonlink.app.camera.gallery
 
-import android.graphics.RectF
+import android.content.Context
+import android.view.accessibility.AccessibilityManager
 import android.view.MotionEvent
 import androidx.recyclerview.widget.RecyclerView
 import kotlin.math.max
@@ -32,7 +33,7 @@ class DragSelectController(
 
     companion object {
         /** 距边缘该距离内触发自动滚动 */
-        private val EDGE_ZONE = 24f * 3f
+        private const val EDGE_ZONE_DP = 72f
         /** 自动滚动步长（px/帧） */
         private const val AUTO_SCROLL_STEP = 14
         private const val AUTO_SCROLL_INTERVAL_MS = 16L
@@ -43,17 +44,24 @@ class DragSelectController(
     private var lastTouchX = 0f
     private var lastTouchY = 0f
 
-    private val hitRect = RectF()
+    private val edgeZone = EDGE_ZONE_DP * recyclerView.resources.displayMetrics.density
     private var autoScrollRun: Runnable? = null
     private var autoScrollStep = 0
 
     /** 长按命中后调用：激活拖动多选并记录起点（起点 item 已由调用方选中） */
     fun onDragStart(position: Int) {
+        val accessibility = recyclerView.context.getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager
+        if (accessibility.isTouchExplorationEnabled) return
+        if (position == RecyclerView.NO_POSITION) return
         active = true
         lastPosition = position
     }
 
     fun isActive(): Boolean = active
+
+    fun cancel() {
+        endDrag()
+    }
 
     private fun endDrag() {
         active = false
@@ -62,6 +70,7 @@ class DragSelectController(
     }
 
     override fun onInterceptTouchEvent(rv: RecyclerView, e: MotionEvent): Boolean {
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) endDrag()
         if (!active) return false
         when (e.actionMasked) {
             MotionEvent.ACTION_MOVE -> return true
@@ -90,6 +99,7 @@ class DragSelectController(
     private fun hitTestAndSelect() {
         val pos = positionUnder(lastTouchX, lastTouchY)
         if (pos == RecyclerView.NO_POSITION || pos == lastPosition) return
+        if (lastPosition == RecyclerView.NO_POSITION) return
         val from = min(lastPosition, pos)
         val to = max(lastPosition, pos)
         val select = pos > lastPosition
@@ -103,7 +113,6 @@ class DragSelectController(
     }
 
     private fun positionUnder(x: Float, y: Float): Int {
-        hitRect.set(x - 24f, y - 24f, x + 24f, y + 24f)
         val child = recyclerView.findChildViewUnder(x, y) ?: return RecyclerView.NO_POSITION
         val pos = recyclerView.getChildAdapterPosition(child)
         if (pos == RecyclerView.NO_POSITION) return RecyclerView.NO_POSITION
@@ -114,10 +123,12 @@ class DragSelectController(
     // ---------------- 边缘自动滚动 ----------------
 
     private fun updateAutoScroll() {
-        val height = recyclerView.height
+        val top = recyclerView.paddingTop
+        val bottom = (recyclerView.height - recyclerView.paddingBottom).coerceAtLeast(top)
+        val zone = min(edgeZone, (bottom - top) / 3f)
         val step = when {
-            lastTouchY < EDGE_ZONE -> -AUTO_SCROLL_STEP
-            lastTouchY > height - EDGE_ZONE -> AUTO_SCROLL_STEP
+            lastTouchY < top + zone -> -AUTO_SCROLL_STEP
+            lastTouchY > bottom - zone -> AUTO_SCROLL_STEP
             else -> 0
         }
         if (step == 0) {
@@ -125,11 +136,15 @@ class DragSelectController(
             return
         }
         if (autoScrollStep == step && autoScrollRun != null) return
-        autoScrollStep = step
         stopAutoScroll()
+        autoScrollStep = step
         val runner = object : Runnable {
             override fun run() {
                 if (!active || autoScrollStep == 0) return
+                if (!recyclerView.canScrollVertically(autoScrollStep)) {
+                    stopAutoScroll()
+                    return
+                }
                 recyclerView.scrollBy(0, autoScrollStep)
                 // 滚动后按最后触点继续命中，实现「边缘滚动续选」
                 hitTestAndSelect()

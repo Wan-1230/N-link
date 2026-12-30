@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="liveview_control_text">16sp</dimen>
+    <dimen name="liveview_value_text">18sp</dimen>
+    <dimen name="liveview_tool_text">14sp</dimen>
+    <dimen name="liveview_graph_width">168dp</dimen>
+    <dimen name="liveview_graph_height">80dp</dimen>
+    <dimen name="liveview_shutter_size">80dp</dimen>
+    <dimen name="liveview_shutter_inner_size">60dp</dimen>
+</resources>

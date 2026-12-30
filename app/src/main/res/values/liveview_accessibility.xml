@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="liveview_control_text">14sp</dimen>
+    <dimen name="liveview_value_text">14sp</dimen>
+    <dimen name="liveview_tool_text">12sp</dimen>
+    <dimen name="liveview_graph_width">128dp</dimen>
+    <dimen name="liveview_graph_height">56dp</dimen>
+    <dimen name="liveview_shutter_size">@dimen/lv_shutter</dimen>
+    <dimen name="liveview_shutter_inner_size">@dimen/lv_shutter_inner</dimen>
+    <string name="liveview_close_panel">收起面板</string>
+    <string name="liveview_hide_controls">隐藏控件</string>
+    <string name="liveview_show_controls">显示控件</string>
+    <string name="liveview_focus_center">画面中心对焦</string>
+    <string name="liveview_preview_action">实时取景，点按显示控件或收起面板</string>
+    <string name="liveview_button_value">%1$s，%2$s</string>
+    <string name="liveview_shutter_speed">快门速度</string>
+    <string name="liveview_aperture">光圈</string>
+    <string name="liveview_iso">感光度</string>
+    <string name="liveview_ev">曝光补偿，通过相机拨盘调整</string>
+    <string name="liveview_wb">白平衡</string>
+    <string name="liveview_focus_mode">对焦模式，点按切换</string>
+    <string name="liveview_enabled">已开启</string>
+    <string name="liveview_disabled">已关闭</string>
+    <string name="liveview_mode_auto">自动</string>
+    <string name="liveview_mode_manual">手动</string>
+    <string name="liveview_start">开始监看</string>
+    <string name="liveview_stop">停止监看</string>
+    <string name="liveview_retry">重试监看</string>
+    <string name="liveview_starting">正在启动监看</string>
+    <string name="liveview_focus_near">向近处微调对焦</string>
+    <string name="liveview_focus_far">向远处微调对焦</string>
+    <string name="liveview_panel_title">取景控制面板</string>
+    <string name="liveview_manual_focus">手动微调对焦</string>
+    <string name="liveview_cancel">取消</string>
+    <string name="liveview_choices_changed">相机可选参数已更新，请重新选择</string>
+</resources>

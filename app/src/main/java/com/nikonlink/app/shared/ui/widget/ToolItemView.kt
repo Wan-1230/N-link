@@ -7,6 +7,8 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.core.view.ViewCompat
 import com.nikonlink.app.R
 
 /**
@@ -20,15 +22,22 @@ class ToolItemView @JvmOverloads constructor(
     private val iconView = ImageView(context)
     private val badgeView = TextView(context)
     private val labelView = TextView(context)
+    private var toggleState: Boolean? = null
 
     // 角标走中性白：强调色只留给「当前值/激活态」的读数控件（刻度尺/分段/跟焦轮），
     // 工具栏角标属于常驻装饰，上色会让底部整片发花
     private val labelOn = 0xE6FFFFFF.toInt()
-    private val labelOff = 0x80FFFFFF.toInt()
+    private val labelOff = 0xB3FFFFFF.toInt()
 
     init {
         orientation = VERTICAL
         gravity = Gravity.CENTER_HORIZONTAL
+        isFocusable = true
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+        descendantFocusability = FOCUS_BLOCK_DESCENDANTS
+        iconView.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        badgeView.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        labelView.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         applyMetrics()
 
         val iconBox = FrameLayout(context)
@@ -44,9 +53,10 @@ class ToolItemView @JvmOverloads constructor(
         ).apply { gravity = Gravity.BOTTOM or Gravity.END }
         iconBox.addView(iconView)
         iconBox.addView(badgeView)
-        addView(iconBox, LayoutParams(dp(30f), iconBoxH))
+        addView(iconBox, LayoutParams(LayoutParams.WRAP_CONTENT, iconBoxH))
 
         labelView.textSize = 11f
+        labelView.gravity = Gravity.CENTER
         labelView.setTextColor(labelOn)
         labelView.layoutParams = LayoutParams(
             LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT
@@ -57,8 +67,10 @@ class ToolItemView @JvmOverloads constructor(
         val icon = ta.getResourceId(R.styleable.ToolItemView_toolIcon, 0)
         if (icon != 0) iconView.setImageResource(icon)
         labelView.text = ta.getString(R.styleable.ToolItemView_toolLabel).orEmpty()
+        contentDescription = labelView.text
         ta.recycle()
         iconView.setColorFilter(labelOn)
+        applyMetrics()
     }
 
     /**
@@ -70,6 +82,13 @@ class ToolItemView @JvmOverloads constructor(
      * 配置变化后必须自己再贴一遍，否则横屏的工具行还是 55dp 高。
      */
     fun applyMetrics() {
+        minimumWidth = resources.getDimensionPixelSize(R.dimen.touch_target_min)
+        minimumHeight = resources.getDimensionPixelSize(R.dimen.touch_target_min)
+        labelView.setTextSize(
+            android.util.TypedValue.COMPLEX_UNIT_PX,
+            resources.getDimension(R.dimen.liveview_tool_text)
+        )
+        badgeView.textSize = 9f
         setPadding(0, toolPadTop, 0, toolPadBottom)
         if (iconView.layoutParams != null) {
             iconView.layoutParams = FrameLayout.LayoutParams(iconSide, iconSide).apply {
@@ -77,7 +96,11 @@ class ToolItemView @JvmOverloads constructor(
             }
         }
         getChildAt(0)?.let { box ->
-            box.layoutParams = box.layoutParams.apply { height = iconBoxH }
+            box.minimumWidth = iconSide
+            box.layoutParams = box.layoutParams.apply {
+                // Badge text follows fontScale and can be taller than the icon.
+                height = maxOf(iconBoxH, badgeView.lineHeight)
+            }
         }
         requestLayout()
     }
@@ -91,7 +114,8 @@ class ToolItemView @JvmOverloads constructor(
      * @param badge 角标文本（A / ON / 模式缩写），null 或空串不显示
      * @param active 功能开启态：false 时图标与标签置灰
      */
-    fun setState(badge: String?, active: Boolean) {
+    fun setState(badge: String?, active: Boolean, toggle: Boolean = false) {
+        toggleState = active.takeIf { toggle }
         if (badge.isNullOrBlank()) {
             badgeView.visibility = GONE
         } else {
@@ -102,6 +126,22 @@ class ToolItemView @JvmOverloads constructor(
         labelView.setTextColor(if (active) labelOn else labelOff)
         iconView.setColorFilter(tint)
         iconView.alpha = if (active) 1f else 0.6f
+        val state = when (badge) {
+            "A" -> context.getString(R.string.liveview_mode_auto)
+            "M" -> context.getString(R.string.liveview_mode_manual)
+            "ON", null, "" -> if (toggle) {
+                context.getString(if (active) R.string.liveview_enabled else R.string.liveview_disabled)
+            } else null
+            else -> badge
+        }
+        ViewCompat.setStateDescription(this, state)
+    }
+
+    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        info.className = android.widget.Button::class.java.name
+        info.isCheckable = toggleState != null
+        info.isChecked = toggleState == true
     }
 
     private fun dp(v: Float) = (v * resources.displayMetrics.density).toInt()

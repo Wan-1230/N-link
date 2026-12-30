@@ -4,24 +4,31 @@ import com.nikonlink.app.shared.ui.NlFeedback
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
+import android.view.Gravity
 import android.view.View
+import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
-import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.AccessibilityDelegateCompat
 import androidx.core.view.ViewCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
+import androidx.core.view.updateLayoutParams
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
+import androidx.core.view.updatePaddingRelative
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.withResumed
@@ -33,6 +40,7 @@ import com.nikonlink.app.camera.gallery.TransferFragment
 import com.nikonlink.app.device.service.ConnectionService
 import com.nikonlink.app.shared.common.AppEventLogger
 import com.nikonlink.app.shared.common.AppSettings
+import com.nikonlink.app.shared.ui.NLinkActivity
 import com.nikonlink.app.shared.ui.glass.GlassCoordinator
 import com.nikonlink.app.shared.ui.glass.GlassInsetAware
 import com.nikonlink.app.shared.ui.glass.GlassRegistry
@@ -56,7 +64,7 @@ import javax.inject.Inject
  * 会被读成"点了没反应"，见 §15.5h
  */
 @AndroidEntryPoint
-class MainActivity : AppCompatActivity() {
+class MainActivity : NLinkActivity() {
 
     companion object {
         private const val TAG = "MainActivity"
@@ -78,6 +86,10 @@ class MainActivity : AppCompatActivity() {
 
         /** PRD §7.1 的 medium 断点：≥600dp 时 dock 收宽居中，不再拉成通栏 */
         private const val WIDTH_MEDIUM_DP = 600
+        private const val WIDTH_NAV_RAIL_DP = 720
+        private const val HEIGHT_NAV_RAIL_DP = 320
+        private const val STATE_TAB = "selected_tab"
+        private val TAB_TAGS = listOf("dashboard", "transfer", "remote", "settings")
 
         /** 启动自动检查更新：每进程只跑一次（旋转/重建 Activity 不重跑） */
         @Volatile
@@ -103,6 +115,7 @@ class MainActivity : AppCompatActivity() {
     /** 状态栏 / 底部导航条的 insets，edge-to-edge 后必须自己算 */
     private var statusInset = 0
     private var navInset = 0
+    private var useNavigationRail = false
 
     /** dock 盖在内容的哪一条上头 = 页面滚动容器要垫的底部内衬；经典外观下为 0 */
     private var dockFootprint = 0
@@ -116,18 +129,12 @@ class MainActivity : AppCompatActivity() {
      */
     private val recaptureDockBackdrop = Runnable { dockBackdrop?.invalidate() }
 
-    private val dashboardFragment = DashboardFragment()
-    private val transferFragment = TransferFragment()
-    private val remoteFragment = RemoteFragment()
-    private val settingsFragment = SettingsFragment()
-    private var activeFragment: Fragment = dashboardFragment
+    private lateinit var tabFragments: List<Fragment>
     private var currentTab = TAB_HOME
 
     private lateinit var tabViews: List<View>
     private lateinit var tabIcons: List<ImageView>
     private lateinit var tabLabels: List<TextView>
-    private val tabFragments: List<Fragment>
-        get() = listOf(dashboardFragment, transferFragment, remoteFragment, settingsFragment)
 
     /** 线性图标（未选中） */
     @DrawableRes
@@ -161,13 +168,15 @@ class MainActivity : AppCompatActivity() {
         // 逐窗 edge-to-edge：让玻璃能铺到状态栏与手势条底下，也才有"内容从 dock 底下滚过"。
         // 其他 Activity（预览/监看/打赏）保持 themes.xml 的 opt-out，不在这次范围内。
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        window.statusBarColor = android.graphics.Color.TRANSPARENT
-        window.navigationBarColor = android.graphics.Color.TRANSPARENT
+        window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = Color.TRANSPARENT
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
+        currentTab = savedInstanceState?.getInt(STATE_TAB, TAB_HOME)
+            ?.takeIf { it in TAB_TAGS.indices } ?: TAB_HOME
         setupFragments()
-        setupBottomNav()
+        setupNavigation()
         // 系统「高对比度文字」开着时，玻璃自动等效于「降低透明度」（不透明底 + 无模糊）。
         // 见 UiFlags.reduceTransparency —— 走公开的 Settings.Secure，不做反射
         UiFlags.watchSystemHighContrast(this)
@@ -175,9 +184,14 @@ class MainActivity : AppCompatActivity() {
         applyWindowInsets()
         UiFlags.observe(this) { applyDock() }
         setupBackExit()
-        handleOpenTab(intent)
-        checkPermissionsAndStart()
+        if (savedInstanceState == null) handleOpenTab(intent)
+        checkPermissionsAndStart(requestMissing = savedInstanceState == null)
         maybeAutoCheckUpdate()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putInt(STATE_TAB, currentTab)
+        super.onSaveInstanceState(outState)
     }
 
     override fun onDestroy() {
@@ -186,98 +200,100 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    /**
-     * 手动分发 insets（edge-to-edge）。
-     *
-     * 只给根布局挂监听、自己算状态栏/导航条高度，不改 themes.xml 的全局 opt-out，
-     * 这样 SupportActivity 等页面不受影响（PRD 风险 R5：去 opt-out 会引发全局回归）。
-     */
     private fun applyWindowInsets() {
-        ViewCompat.setOnApplyWindowInsetsListener(binding.root) { _, insets ->
+        ViewCompat.setOnApplyWindowInsetsListener(binding.root) { view, insets ->
             val bars = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
             )
+            view.updatePadding(left = bars.left, right = bars.right)
             statusInset = bars.top
             navInset = bars.bottom
-            applyDock()
+            updateWindowSize()
             insets
         }
+        binding.root.addOnLayoutChangeListener { _, left, top, right, bottom,
+                                                oldLeft, oldTop, oldRight, oldBottom ->
+            if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) {
+                updateWindowSize()
+            }
+        }
+        ViewCompat.requestApplyInsets(binding.root)
     }
 
-    /**
-     * dock 的材质 + 几何 + 悬浮偏移（PRD §4 dock 项、§7.2）。
-     *
-     * dock 是内容列**之外**的覆盖层，永远钉在屏幕底边，不随滚动位移。
-     * 悬浮感全部来自几何与材质：内容列铺满整屏 → 列表能从 dock 玻璃底下滚过去，
-     * dock 采内容列做真模糊。
-     *
-     * 关玻璃时**逐值还原** v2.2 基线：内容列自己垫出 dock 那一条（等效于原来的
-     * fitsSystemWindows + 占位 dock）、恢复不透明底与 1px 分割线 ——
-     * 回退闸门要求逐像素相等（AC-12），只换 background 是不够的。
-     */
+    private fun updateWindowSize() {
+        val root = binding.root
+        val width = root.width - root.paddingLeft - root.paddingRight
+        val height = root.height - statusInset - navInset
+        useNavigationRail = width >= WIDTH_NAV_RAIL_DP.dpToPx() && height >= HEIGHT_NAV_RAIL_DP.dpToPx()
+        applyDock()
+    }
+
     private fun applyDock() {
-        val glass = UiFlags.glassEnabled(this)
+        val glass = UiFlags.glassEnabled(this) && !useNavigationRail && !UiFlags.seniorMode(this)
         dockGlassEnabled = glass
         if (!glass) dockCoordinator = null
+
         val bar = binding.bottomBar
-        val barLp = bar.layoutParams as android.widget.FrameLayout.LayoutParams
-
-        val dockH = resources.getDimensionPixelSize(R.dimen.glass_dock_height)
+        val largeFont = GlassTokens.largeFont(this)
+        val navHeight = (if (largeFont) 72 else DOCK_BASELINE_HEIGHT_DP).dpToPx()
+        val railWidth = resources.getDimensionPixelSize(R.dimen.nav_rail_width)
         val side = resources.getDimensionPixelSize(R.dimen.glass_dock_inset_h)
-        // dock 底部内缩要避开系统手势条，否则悬浮玻璃会被手势区切一半
         val bottom = resources.getDimensionPixelSize(R.dimen.glass_dock_inset_bottom) + navInset
+        val dockHeight = maxOf(navHeight, resources.getDimensionPixelSize(R.dimen.glass_dock_height))
+        val contentWidth = binding.root.width - binding.root.paddingLeft - binding.root.paddingRight
+        val floatingWidth = if (contentWidth >= WIDTH_MEDIUM_DP.dpToPx()) {
+            minOf(contentWidth - 2 * side, resources.getDimensionPixelSize(R.dimen.glass_dock_max_width))
+        } else {
+            FrameLayout.LayoutParams.MATCH_PARENT
+        }
 
-        val statusLp = binding.statusGlass.layoutParams
-        statusLp.height = statusInset
-        binding.statusGlass.layoutParams = statusLp
-        // 状态栏区：干净统一底色，两种外观都一样。它背后没有内容（内容区从它下面开始），
-        // 做玻璃只会得到一块会随主题/切页抖动的半透明白 —— v2.3.1 走查后取消
-        GlassRegistry.unregister(binding.statusGlass)
-        binding.statusGlass.setBackgroundColor(ContextCompat.getColor(this, R.color.background))
-
-        if (glass) {
-            barLp.height = dockH
-            barLp.marginStart = side
-            barLp.marginEnd = side
-            barLp.bottomMargin = bottom
-            // PRD §7.1：≥600dp（平板 / 折叠屏展开 / 分屏大屏）必须把 dock 收成 480dp 居中，
-            // 大屏最典型的玻璃失败模式就是"把手机那条横栏拉成 12 英寸"。
-            // compact 下保持 match_parent，与手机上已验过的几何逐像素相同。
-            val wide = resources.configuration.screenWidthDp >= WIDTH_MEDIUM_DP
-            barLp.width = if (wide) {
-                minOf(
-                    resources.displayMetrics.widthPixels - 2 * side,
-                    resources.getDimensionPixelSize(R.dimen.glass_dock_max_width),
-                )
-            } else {
-                android.widget.FrameLayout.LayoutParams.MATCH_PARENT
+        val orientation = if (useNavigationRail) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+        if (bar.orientation != orientation) {
+            bar.orientation = orientation
+            tabViews.forEach { tab ->
+                tab.updateLayoutParams<LinearLayout.LayoutParams> {
+                    width = if (useNavigationRail) LinearLayout.LayoutParams.MATCH_PARENT else 0
+                    height = if (useNavigationRail) navHeight else LinearLayout.LayoutParams.MATCH_PARENT
+                    weight = if (useNavigationRail) 0f else 1f
+                }
             }
-            barLp.gravity = android.view.Gravity.BOTTOM or android.view.Gravity.CENTER_HORIZONTAL
-            bar.layoutParams = barLp
-            // 内容通到底：dock 盖在内容之上而不是挤在内容之下 → 看得见内容从底下划过
-            binding.contentColumn.updatePadding(bottom = 0)
-            dockFootprint = dockH + bottom
-            // 分割线的分隔职责交给玻璃的四条边信息
-            binding.navDivider.visibility = View.GONE
-            // dock 压在内容之上，把内容列当背景纹理源 → 真透景 + 真折射
+        }
+        bar.updateLayoutParams<FrameLayout.LayoutParams> {
+            width = when {
+                useNavigationRail -> railWidth
+                glass -> floatingWidth
+                else -> FrameLayout.LayoutParams.MATCH_PARENT
+            }
+            height = when {
+                useNavigationRail -> FrameLayout.LayoutParams.MATCH_PARENT
+                glass -> dockHeight
+                else -> navHeight
+            }
+            gravity = if (useNavigationRail) Gravity.TOP or Gravity.START else Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            marginStart = if (glass) side else 0
+            marginEnd = if (glass) side else 0
+            topMargin = if (useNavigationRail) statusInset else 0
+            bottomMargin = if (glass) bottom else navInset
+        }
+
+        binding.statusGlass.updateLayoutParams { height = statusInset }
+        binding.contentColumn.updatePaddingRelative(
+            start = if (useNavigationRail) railWidth else 0,
+            bottom = when {
+                glass -> 0
+                useNavigationRail -> navInset
+                else -> navHeight + navInset
+            },
+        )
+        binding.navDivider.visibility = if (glass || useNavigationRail) View.GONE else View.VISIBLE
+        if (glass) {
             bar.applyGlass(dockBackdrop) { GlassTokens.dock(it.context) }
         } else {
-            barLp.height = DOCK_BASELINE_HEIGHT_DP.dpToPx()
-            barLp.width = android.widget.FrameLayout.LayoutParams.MATCH_PARENT
-            barLp.gravity = android.view.Gravity.BOTTOM
-            barLp.marginStart = 0
-            barLp.marginEnd = 0
-            barLp.bottomMargin = navInset
-            bar.layoutParams = barLp
-            binding.contentColumn.updatePadding(bottom = barLp.height + navInset)
-            dockFootprint = 0
             GlassRegistry.unregister(bar)
-            bar.background = null
             bar.setBackgroundColor(ContextCompat.getColor(this, R.color.nav_background))
             bar.elevation = 0f
-            binding.navDivider.visibility = View.VISIBLE
         }
-        // 通知当前页重算底部内衬（内容要能滚出 dock 那一条）
+        dockFootprint = if (glass) dockHeight + bottom else 0
         contentInsetsChanged()
     }
 
@@ -333,7 +349,7 @@ class MainActivity : AppCompatActivity() {
 
     /** 当前可见 Tab 是否消费本次返回；目前只有相册多选态会消费。 */
     private fun handleTabBackPress(): Boolean {
-        val visible = tabFragments.firstOrNull { !it.isHidden } ?: return false
+        val visible = tabFragments[currentTab]
         return (visible as? TransferFragment)?.handleBackPress() == true
     }
 
@@ -345,32 +361,46 @@ class MainActivity : AppCompatActivity() {
 
     private fun handleOpenTab(intent: Intent?) {
         val tab = intent?.getIntExtra(EXTRA_OPEN_TAB, -1) ?: return
-        if (tab in 0..3) switchToTab(tab, immediate = false)
+        if (tab in TAB_TAGS.indices) switchToTab(tab, immediate = false)
     }
 
     private fun setupFragments() {
-        supportFragmentManager.beginTransaction().apply {
-            add(R.id.fragmentContainer, settingsFragment, "settings").hide(settingsFragment)
-            add(R.id.fragmentContainer, remoteFragment, "remote").hide(remoteFragment)
-            add(R.id.fragmentContainer, transferFragment, "transfer").hide(transferFragment)
-            add(R.id.fragmentContainer, dashboardFragment, "dashboard")
-        }.commit()
+        val manager = supportFragmentManager
+        val factories: List<() -> Fragment> = listOf(::DashboardFragment, ::TransferFragment, ::RemoteFragment, ::SettingsFragment)
+        val transaction = manager.beginTransaction()
+        tabFragments = TAB_TAGS.mapIndexed { index, tag ->
+            val fragment = manager.findFragmentByTag(tag) ?: factories[index]().also {
+                transaction.add(R.id.fragmentContainer, it, tag)
+            }
+            if (index == currentTab) transaction.show(fragment) else transaction.hide(fragment)
+            fragment
+        }
+        transaction.commit()
     }
 
-    private fun setupBottomNav() {
+    private fun setupNavigation() {
         tabViews = listOf(binding.tabDashboard, binding.tabTransfer, binding.tabRemote, binding.tabSettings)
         tabIcons = listOf(binding.iconDashboard, binding.iconTransfer, binding.iconRemote, binding.iconSettings)
         tabLabels = listOf(binding.labelDashboard, binding.labelTransfer, binding.labelRemote, binding.labelSettings)
 
         tabViews.forEachIndexed { index, view ->
+            view.contentDescription = tabLabels[index].text
+            view.isFocusable = true
             view.pressEffect()
             view.setOnClickListener { switchToTab(index) }
+            ViewCompat.setAccessibilityDelegate(view, object : AccessibilityDelegateCompat() {
+                override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfoCompat) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    info.className = android.widget.Button::class.java.name
+                }
+            })
         }
         applyTabStyle(currentTab)
     }
 
     /** 供 Fragment 快捷入口跳转 Tab */
     fun switchToTab(index: Int, immediate: Boolean = true) {
+        if (index !in tabFragments.indices || supportFragmentManager.isStateSaved) return
         if (index != currentTab) {
             switchFragment(tabFragments[index], immediate)
             currentTab = index
@@ -386,9 +416,10 @@ class MainActivity : AppCompatActivity() {
     /** 选中态：胶囊底 + 实心图标 + 加粗文字；未选中：线性图标 + 常规字重、无底 */
     private fun applyTabStyle(active: Int) {
         val activeColor = ContextCompat.getColor(this, R.color.nav_active_icon)
-        val inactiveColor = ContextCompat.getColor(this, R.color.nav_inactive_icon)
+        val inactiveColor = ContextCompat.getColor(this, R.color.text_secondary)
         for (i in tabViews.indices) {
             val selected = i == active
+            tabViews[i].isSelected = selected
             // 只靠"实心图标 + 加粗"区分选中，在悬浮玻璃上层级感不够（看起来像四个都能按
             // 但不知道当前在哪个）；补一枚胶囊底，位置一眼可读，按压时它跟着一起缩放
             tabViews[i].setBackgroundResource(
@@ -402,7 +433,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun switchFragment(target: Fragment, synchronous: Boolean) {
-        if (target == activeFragment) return
+        val activeFragment = tabFragments[currentTab]
         // Tab 切换立即换页：不再给旧页 250ms 淡出。旧页在屏幕上多留那一小段就是走查里
         // "点了没反应 / 切换有延迟"的直接来源；覆盖式内容区下淡入还会透出白底，更像闪。
         //
@@ -413,10 +444,9 @@ class MainActivity : AppCompatActivity() {
             .hide(activeFragment)
             .show(target)
         if (synchronous) tx.commitNow() else tx.commit()
-        activeFragment = target
     }
 
-    private fun checkPermissionsAndStart() {
+    private fun checkPermissionsAndStart(requestMissing: Boolean) {
         val requiredPermissions = mutableListOf<String>()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -443,7 +473,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         if (requiredPermissions.isNotEmpty()) {
-            permissionLauncher.launch(requiredPermissions.toTypedArray())
+            if (requestMissing) permissionLauncher.launch(requiredPermissions.toTypedArray())
         } else {
             onPermissionsGranted()
         }
