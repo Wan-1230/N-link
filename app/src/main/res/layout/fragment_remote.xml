@@ -162,13 +162,13 @@
         android:orientation="vertical"
         android:paddingTop="@dimen/space_8">
 
+        <!-- 按内容测量，避免强制填满视口时模式滑块占用下方按钮的高度。 -->
         <androidx.core.widget.NestedScrollView
             android:id="@+id/controlsScroll"
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1"
             android:clipToPadding="false"
-            android:fillViewport="true"
             android:scrollbars="vertical">
 
             <LinearLayout
