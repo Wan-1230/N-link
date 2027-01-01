@@ -108,7 +108,7 @@
 **本地逆向（基准实现 v1.0.257，`_apk_re/`）**：包编解码 `n1.M`、会话/握手/配对 `n1.c4`（`M0`/`D`/`L0`）、USB 会话 `n1.O4`、网络绑定 `n1.A`、mDNS 解析 `n1.s3`、保活事件 `n1.f5`。
 
 **GitHub / 公开文档**：
-- [gphoto/开源 PTP 协议实现](https://github.com/gphoto/开源 PTP 协议实现)（LGPL-2.1）：`ptp.h` opcode 全集、`ptp-pack.c`、`ptpip.c`
+- [gphoto/开源 PTP 协议实现](https://github.com/gphoto/%E5%BC%80%E6%BA%90 PTP 协议实现)（LGPL-2.1）：`ptp.h` opcode 全集、`ptp-pack.c`、`ptpip.c`
 - [gphoto PTP/IP 文档](https://gphoto.github.io/doc/ptpip/)
 - [mmattes/ptpip](https://github.com/mmattes/ptpip)：PTP/IP 双队列参考实现（Nikon D5300 实测）
 - [Fimagena/libptp](https://github.com/Fimagena/libptp)：Java 包编解码
