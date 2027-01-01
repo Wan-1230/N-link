@@ -7,7 +7,7 @@ package com.nikonlink.app.camera.gallery.export
  * （`readOp` / `writeOp`），这样既能落在 `PtpSessionManager` 既有的 `sendCommand*` 上
  * （属于「使用链路」而非「修改链路」，PRD §1.2 允许），又能在 JVM 里用假传输逐字节单测。
  *
- * 协议事实全部来自本地逆向样本的实测（见 `PictureControlSlot` 注释）：
+ * 协议事实全部来自本地协议样本的实测（见 `PictureControlSlot` 注释）：
  * - `0x1014` 读选择属性描述 → 得到「可写 + 当前槽 + 可选槽列表」
  * - `0x1015` 读属性值 → 2 字节小端 = 当前选择
  * - `0x1016` 写属性值 → 激活某个槽（参数是该槽号）

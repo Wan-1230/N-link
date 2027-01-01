@@ -277,7 +277,7 @@ struct ShareSheetView: View {
             } else {
                 // 本地相册项：files 里的路径来自传输完成记录
                 let items: [(url: URL, displayName: String)] = files.compactMap { file in
-                    guard let path = env.transfer.completedPaths[file.handle] else { return nil }
+                    guard let path = env.transfer.completedPaths[file.identityKey] else { return nil }
                     return (URL(fileURLWithPath: path), file.fileName)
                 }
                 let result = await ShareExporter.exportPreview(

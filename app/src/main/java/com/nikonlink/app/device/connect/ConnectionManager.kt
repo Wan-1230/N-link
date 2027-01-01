@@ -1,5 +1,6 @@
 package com.nikonlink.app.device.connect
 
+import android.bluetooth.BluetoothAdapter
 import android.content.Context
 import com.nikonlink.app.device.ble.BleConnectionState
 import com.nikonlink.app.device.ble.BleManager
@@ -263,6 +264,13 @@ class ConnectionManager @Inject constructor(
         pairedDeviceAddress = address
         userDisconnectRequested = false
         stateMachine.dispatch(ConnectionEvent.StartConnect)
+        if (BluetoothAdapter.checkBluetoothAddress(address)) {
+            // 设备列表点击必须立即触发 GATT 建链。状态机观察者仍负责自动恢复，
+            // 但不再把首次连接依赖在异步状态回调的时序上。
+            if (bleManager.connectionState.value != BleConnectionState.CONNECTED) {
+                bleManager.connect(address)
+            }
+        }
         scope?.launch(Dispatchers.IO) {
             try {
                 deviceRepository.savePairedDevice(address, address, "")
@@ -396,7 +404,7 @@ class ConnectionManager @Inject constructor(
         // 一次点击就把刚连上的会话拆掉重连；相机端留下半开会话（单客户端槽收回要 ~35s），
         // 下一代会话的事件通道随即被相机掐断（event_read_error，2~7s 内反复）。
         // 用户观感就是"连上了又掉、越点越连不上"，于是点得更勤 —— 死亡螺旋。
-        // 现在语义对齐参考实现（单飞闸）：会话活着 = 拒绝并提示，重连走"断开"。
+        // 现在语义对齐基准实现（单飞闸）：会话活着 = 拒绝并提示，重连走"断开"。
         val sameEndpoint = pairedDeviceAddress == endpoint.address
         val sessionLive = ptpSession.isConnected() && sameEndpoint
         if (sessionLive) {

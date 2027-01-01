@@ -153,7 +153,7 @@ struct LiveViewHeader: Sendable {
             && imageTop + Int(jpegHeight) <= Int(wholeHeight)
     }
 
-    /// JPEG 在 whole 中居中（逆向实现同款）。
+    /// JPEG 在 whole 中居中（基准实现同款）。
     var imageLeft: Int { (Int(wholeWidth) - Int(jpegWidth)) / 2 }
     var imageTop: Int { (Int(wholeHeight) - Int(jpegHeight)) / 2 }
 
@@ -196,7 +196,7 @@ struct LiveViewHeader: Sendable {
     /// 点 → AF 域坐标（`ChangeAfArea` 的目标域）。
     ///
     /// 与回显换算严格互逆：`displayLeft + nx * displayWidth`。
-    /// display 原点按逆向实现夹到 `[0, whole-display]`：displayCenter 报得比半个
+    /// display 原点按基准实现夹到 `[0, whole-display]`：displayCenter 报得比半个
     /// display 还靠边时，相机实际会把画面贴边显示，而不是出现负原点。
     func afCoord(normalizedX nx: Double, normalizedY ny: Double) -> (x: Int, y: Int)? {
         let clampedX = min(max(nx, 0), 1)
@@ -294,7 +294,7 @@ struct LiveViewHeader: Sendable {
 
         let maxAreas = major == 2 ? maxAreasV2 : maxAreasV1
         let declaredCount = Int(be8(Offset.afAreaCount))
-        // 逆向实现只按声明 count 读取；旧版 v1 在 count 不可信时读满 42 槽，
+        // 基准实现只按声明 count 读取；旧版 v1 在 count 不可信时读满 42 槽，
         // 会把未使用槽的残留字节当成 AF 区域画到屏幕上，这里直接判无效。
         let count = (1...maxAreas).contains(declaredCount) ? declaredCount : 0
 

@@ -66,6 +66,8 @@ struct CameraFile: Identifiable, Sendable, Hashable {
     let formatCode: UInt16
     let storageId: UInt32
     let format: CameraFileFormat
+    /// 仅在关键元数据不足时使用。复制同一对象时保留，重新枚举时生成新的值。
+    let identityNonce: String = UUID().uuidString
     /// 拍摄时间（epoch ms）。nil = 无法获取（来源：PTP DateCreated，缺失回退 DateModified）
     let captureTime: Int64?
     /// 机内保护状态原值。**nil = 机身未报告这一项**，不等于「未保护」
@@ -75,7 +77,35 @@ struct CameraFile: Identifiable, Sendable, Hashable {
     /// 机内评级（0~5）。**nil = 机身未报告**，不等于「未评级」
     let rating: Int?
 
-    var id: UInt32 { handle }
+    var id: String { identityKey }
+
+    /// 可跨相册重新枚举复用的照片身份。
+    /// 缺少卡槽、大小、拍摄时间或真实文件名时不生成稳定键。
+    var stableIdentityKey: String? {
+        let normalizedName = fileName.precomposedStringWithCanonicalMapping
+        guard storageId != 0,
+              size > 0,
+              let captureTime,
+              captureTime > 0,
+              !normalizedName.isEmpty,
+              normalizedName != Self.placeholderName(handle) else {
+            return nil
+        }
+        let nameToken = Data(normalizedName.utf8).base64EncodedString()
+        return "v1:\(storageId):\(size):\(captureTime):\(nameToken)"
+    }
+
+    /// 队列、完成路径、进度和临时文件共同使用的身份。
+    /// 元数据不足时的易失键不会跨重新枚举复用旧状态。
+    var identityKey: String { stableIdentityKey ?? "volatile:\(identityNonce)" }
+
+    static func == (lhs: CameraFile, rhs: CameraFile) -> Bool {
+        lhs.identityKey == rhs.identityKey
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(identityKey)
+    }
 
     var isPhoto: Bool { format.isPhoto }
 
@@ -401,6 +431,7 @@ enum RawJpegPairing {
                 formatCode: file.formatCode,
                 storageId: file.storageId,
                 format: file.format,
+                identityNonce: file.identityNonce,
                 captureTime: file.captureTime,
                 protectionStatus: file.protectionStatus,
                 pairedJpegHandle: paired,

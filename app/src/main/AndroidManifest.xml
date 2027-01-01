@@ -84,29 +84,26 @@
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@style/Theme.NLink"
+        android:enableOnBackInvokedCallback="true"
+        android:theme="@style/Theme.NLink.Studio"
         tools:targetApi="35">
 
-        <!-- Main Activity
-             screenOrientation=portrait（A1 走查修复，2026-10-13）：
-             横屏下 MainActivity 会复用竖屏布局，而拍摄页 fragment_remote.xml 的根是
-             LinearLayout 不是 ScrollView，1080px 高的横屏装不下约 1900 的竖屏内容，
-             快门行 / 定时 / 间隔拍摄全部落在屏幕外且无法滚动 —— 用户横屏时**无法拍照**。
-             四种修法里选了锁竖屏：一行、零结构改动、完全可逆（删掉这一行即恢复），
-             且横屏能力在真正需要它的页面保留 —— 全屏监看页 LiveViewActivity 仍是 sensor。
-             （被否决：① 给 fragment_remote 加 ScrollView —— 拍摄页不该需要滚动才能按快门；
-               ② 新写 layout-land/fragment_remote.xml —— 属 C 批布局合一，2-3 周量级且需真机验收。） -->
+        <!-- WorkManager 长时间本地出片使用 dataSync 前台类型。Android 14+ 会在
+             setForeground() 时校验 Manifest 类型，不能只依赖库默认声明。 -->
+        <service
+            android:name="androidx.work.impl.foreground.SystemForegroundService"
+            android:foregroundServiceType="dataSync"
+            tools:node="merge" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTop"
-            android:screenOrientation="portrait"
-            android:theme="@style/Theme.NLink">
+            android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- USB 相机插入时自动唤起 App -->
             <intent-filter>
                 <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
             </intent-filter>
@@ -115,43 +112,11 @@
                 android:resource="@xml/usb_device_filter" />
         </activity>
 
-        <!-- 全屏预览页（纯黑沉浸主题，右推入转场） -->
-        <activity
-            android:name=".camera.gallery.PreviewActivity"
-            android:exported="false"
-            android:theme="@style/Theme.NLink.Preview" />
-
-        <!-- 独立分享页：先展示目标应用，再按需准备预览副本/原图 -->
-        <activity
-            android:name=".camera.share.ShareActivity"
-            android:exported="false"
-            android:theme="@style/Theme.NLink" />
-
-        <!-- 相机详情页：身份/状态/能力/固件比对/位置同步 -->
-        <activity
-            android:name=".device.CameraDetailActivity"
-            android:exported="false"
-            android:theme="@style/Theme.NLink" />
-
-        <!-- F7 打赏支持页（开源免费声明 + 自愿打赏） -->
-        <activity
-            android:name=".settings.SupportActivity"
-            android:exported="false"
-            android:theme="@style/Theme.NLink" />
-
-        <!-- 全屏实时取景页：跟随重力感应横竖屏切换 -->
-        <activity
-            android:name=".camera.liveview.LiveViewActivity"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
-            android:exported="false"
-            android:screenOrientation="sensor"
-            android:theme="@style/Theme.NLink.Preview" />
-
         <!-- Connection Foreground Service -->
         <service
             android:name=".device.service.ConnectionService"
             android:exported="false"
-            android:foregroundServiceType="connectedDevice|dataSync" />
+            android:foregroundServiceType="connectedDevice" />
 
         <!-- Boot Receiver for auto-reconnect -->
         <receiver

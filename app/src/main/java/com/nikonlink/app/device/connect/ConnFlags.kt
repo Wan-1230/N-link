@@ -471,9 +471,9 @@ class ConnFlags @Inject constructor(
         const val AP_ZDROP_TIMING = "v38_ap_zdrop_timing"
 
         /**
-         * 工作树 kit 移植（参考实现诊断实证）：会话建立序对齐参考实现——
+         * 工作树 kit 移植（基准实现诊断实证）：会话建立序对齐基准实现——
          * OpenSession(随机会话号) 先于 GetDeviceInfo。随机会话号避免与相机残留会话冲突。
-         * 开 = 参考实现序；关 = Fix P0-2 序（GetDeviceInfo 先行 + OpenSession 固定 1）。
+         * 开 = 基准实现序；关 = Fix P0-2 序（GetDeviceInfo 先行 + OpenSession 固定 1）。
          * 默认关：保持现行为逐位等价，真机二分对比后再决定是否转默认开。
          */
         const val AP_ZDROP_SESSION = "v39_ap_zdrop_session"
@@ -646,16 +646,16 @@ class ConnFlags @Inject constructor(
          * 但单轮取帧 ≥66ms 的只占 61% —— 39% 的轮次能在 66ms 内拿到帧。
          * 带宽不足会是「每轮都慢」，这种一半快一半慢是**手机 Wi-Fi 省电**的形态：
          * 每取一帧空等 66ms，空口一闲驱动就进省电，下一帧的请求要等 DTIM 才发出去。
-         * 用户指定的参考实现取的正是连续拉取（`delay(frame == null ? 100 : 10)`）。
+         * 用户指定的基准实现取的正是连续拉取（`delay(frame == null ? 100 : 10)`）。
          * 打开后 AP 侧空档压到 8ms，链路持续有流量；相机回重复帧由 `isSameFrame` 挡掉。
          * 关闸 = 回到 66ms 档（STA/USB 一直是 66ms，不受本闸门影响）。
          */
         const val AP_LV_CONTINUOUS_PULL = "v340_ap_lv_continuous_pull"
 
         /**
-         * AP 监看**不再硬写尼康监看图像档位 0xD1AC=3**，对齐参考实现。
+         * AP 监看**不再硬写尼康监看图像档位 0xD1AC=3**，对齐基准实现。
          *
-         * 依据（2026-10-19）：参考实现 `_ref/NikonLink`（github.com/shixisheng6174-cmyk/NikonLink，
+         * 依据（2026-10-19）：基准实现 `_ref/NikonLink`（github.com/shixisheng6174-cmyk/NikonLink，
          * 本地 HEAD fd9dffa）的 AP 监看链路 `PtpIpClient.startLiveView/liveViewFrame` +
          * `RemoteViewModel.startPreview` **从头到尾没有写过 0xD1AC**，而且它既没有 WifiLock、
          * 也没调 socket 缓冲、每帧还要多两遍全量拷贝 —— 也就是说它在 AP 下流畅，
@@ -872,7 +872,7 @@ class ConnFlags @Inject constructor(
             AP_LV_ZEROCOPY to true,
             AP_LV_CONTINUOUS_PULL to true,
             // 第四项（2026-10-19 续）：前三项 + 连续拉取都没动到「每帧多少字节」，
-            // 而参考实现在 AP 下流畅恰恰是因为它不写 0xD1AC。单独一条，可独立关闸。
+            // 而基准实现在 AP 下流畅恰恰是因为它不写 0xD1AC。单独一条，可独立关闸。
             AP_LV_PROFILE_ALIGN to true,
             NP3_WRITE to true,
             // ── 以下四条默认关：AP / STA 连接方式回退到 v3.0.0 正式版行为 ──
@@ -894,8 +894,8 @@ class ConnFlags @Inject constructor(
             // FR-38：AP 轮次是否用短时序档（绑网 8s / 复查重绑 / 至多 2 次 × 7s / connect 6s）。
             // 开=失败从 ~4 分钟长轮次收敛到 ~30s 出明确文案；关=回 10 次退避长轮次。
             AP_ZDROP_TIMING to false,
-            // 工作树 kit 移植：会话序对齐参考实现（OpenSession 随机会话号 → GetDeviceInfo）。
-            // 默认关=Fix P0-2 序不变；开=参考实现序。真机二分后再定默认值。
+            // 工作树 kit 移植：会话序对齐基准实现（OpenSession 随机会话号 → GetDeviceInfo）。
+            // 默认关=Fix P0-2 序不变；开=基准实现序。真机二分后再定默认值。
             AP_ZDROP_SESSION to false,
         )
     }

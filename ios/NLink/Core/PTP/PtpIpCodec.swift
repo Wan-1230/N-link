@@ -4,7 +4,7 @@
 //
 //  PTP/IP 包编解码（对应安卓 `com/camerakit/ptp/PtpIpCodec.kt`）。
 //
-//  规范来源：CIPA DC-X005 / gphoto ptpip 文档 / 多份逆向实现互证。
+//  规范来源：CIPA DC-X005 / gphoto ptpip 文档 / 多份基准实现互证。
 //  包头 8 字节小端：`length u32`（含头全长，8..32MB）+ `type u32`。
 //
 //  载荷布局（偏移相对载荷首字节，已去包头）：
@@ -135,7 +135,7 @@ enum PtpIpCodec {
         return out
     }
 
-    // MARK: - 解包
+    // MARK: - 样本解析
 
     /// 从包头解析长度。返回 nil 表示长度非法（<8 或 >32MB）。
     static func packetLength(header: Data) throws -> (length: Int, type: UInt32) {

@@ -51,14 +51,14 @@ struct TransferTask: Identifiable, Sendable, Equatable {
     var tempPath: String?
     var failReason: String?
 
-    var id: UInt32 { file.handle }
+    var id: String { file.identityKey }
 }
 
 enum TransferState: Sendable, Equatable {
     case idle
-    case downloading(handle: UInt32, received: Int64, total: Int64)
+    case downloading(identity: String, received: Int64, total: Int64)
     case paused
-    case completed(handle: UInt32)
+    case completed(identity: String)
 
     var isBusy: Bool {
         switch self {
@@ -155,8 +155,8 @@ final class TransferQueue: ObservableObject {
     @Published private(set) var state: TransferState = .idle
     @Published private(set) var message: String?
     @Published private(set) var speedBytesPerSecond: Double = 0
-    /// 已完成文件的句柄 → 本地路径
-    @Published private(set) var completedPaths: [UInt32: String] = [:]
+    /// 已完成文件的稳定身份 → 本地路径
+    @Published private(set) var completedPaths: [String: String] = [:]
 
     /// 摘要（给队列面板标题用）
     var summary: TransferQueueSummary {
@@ -212,19 +212,20 @@ final class TransferQueue: ObservableObject {
     @discardableResult
     func enqueue(_ files: [CameraFile], expandPair: Bool = true, allFiles: [CameraFile] = []) -> Int {
         var pending: [CameraFile] = files
-        if expandPair, settings.rawPairMode != .both {
+        if expandPair {
             let plan = RawJpegPairing.plan(allFiles.isEmpty ? files : allFiles)
             let lookup = Dictionary(uniqueKeysWithValues: (allFiles.isEmpty ? files : allFiles).map { ($0.handle, $0) })
             pending = RawJpegPairing.expand(files, plan: plan, mode: settings.rawPairMode, lookup: { lookup[$0] })
         }
 
         var added = 0
-        var seenInBatch = Set<UInt32>()
+        var seenInBatch = Set<String>()
         for file in pending {
-            guard seenInBatch.insert(file.handle).inserted else { continue }
-            if completedPaths[file.handle] != nil { continue }
+            let identity = file.identityKey
+            guard seenInBatch.insert(identity).inserted else { continue }
+            if completedPaths[identity] != nil { continue }
 
-            if let index = tasks.firstIndex(where: { $0.file.handle == file.handle }) {
+            if let index = tasks.firstIndex(where: { $0.file.identityKey == identity }) {
                 // 已失败的原地复活并移到队尾，而不是再压一条重名任务
                 if tasks[index].status.isRetryable {
                     var revived = tasks.remove(at: index)
@@ -287,24 +288,25 @@ final class TransferQueue: ObservableObject {
     }
 
     /// 移除单条任务（下载中的不可删）
-    func removeTask(handle: UInt32) {
-        guard let index = tasks.firstIndex(where: { $0.file.handle == handle }) else { return }
+    func removeTask(_ file: CameraFile) {
+        guard let index = tasks.firstIndex(where: { $0.file.identityKey == file.identityKey }) else { return }
         guard tasks[index].status != .downloading else { return }
         tasks.remove(at: index)
     }
 
     /// 单张的下载进度
-    func progress(for handle: UInt32) -> DownloadProgress {
-        if let path = completedPaths[handle] { return .completed(localPath: path) }
-        guard let task = tasks.first(where: { $0.file.handle == handle }) else { return .notQueued }
+    func progress(for file: CameraFile) -> DownloadProgress {
+        let identity = file.identityKey
+        if let path = completedPaths[identity] { return .completed(localPath: path) }
+        guard let task = tasks.first(where: { $0.file.identityKey == identity }) else { return .notQueued }
         switch task.status {
         case .pending: return .queued
         case .downloading:
-            if case let .downloading(h, received, total) = state, h == handle {
+            if case let .downloading(current, received, total) = state, current == identity {
                 return .downloading(received: received, total: total)
             }
             return .downloading(received: 0, total: task.file.size)
-        case .completed: return .completed(localPath: completedPaths[handle] ?? "")
+        case .completed: return .completed(localPath: completedPaths[identity] ?? "")
         case .failed: return .failed(reason: task.failReason ?? "传输失败")
         case .cancelled: return .queued
         }
@@ -320,17 +322,20 @@ final class TransferQueue: ObservableObject {
             return
         }
         let file = tasks[index].file
+        let temp = tempURL(for: file)
+        tasks[index].tempPath = temp.path
+        let task = tasks[index]
         tasks[index].status = .downloading
         currentTask = Task { [weak self] in
             guard let self else { return }
-            let result = await self.run(file)
-            await self.finish(file: file, result: result)
+            let result = await self.run(task)
+            await self.finish(task: task, result: result)
         }
     }
 
-    private func finish(file: CameraFile, result: TransferResult) async {
+    private func finish(task: TransferTask, result: TransferResult) async {
         currentTask = nil
-        guard let index = tasks.firstIndex(where: { $0.file.handle == file.handle }) else {
+        guard let index = tasks.firstIndex(where: { $0.file.identityKey == task.file.identityKey }) else {
             processQueue()
             return
         }
@@ -339,8 +344,8 @@ final class TransferQueue: ObservableObject {
         case .success(let path):
             tasks[index].status = .completed
             tasks[index].tempPath = nil
-            completedPaths[file.handle] = path
-            state = .completed(handle: file.handle)
+            completedPaths[task.file.identityKey] = path
+            state = .completed(identity: task.file.identityKey)
             message = "已保存: \((path as NSString).lastPathComponent)"
 
         case .failed(let reason):
@@ -360,17 +365,18 @@ final class TransferQueue: ObservableObject {
 
     // MARK: - 单文件下载
 
-    private func run(_ file: CameraFile, isRetry: Bool = false) async -> TransferResult {
+    private func run(_ task: TransferTask, isRetry: Bool = false) async -> TransferResult {
+        let file = task.file
         guard let session = client?.sessionOrNil() else {
             // 会话不在：等最多 30s 让连接层恢复，再试一次
             if !isRetry {
                 let recovered = await awaitSession()
-                if recovered { return await run(file, isRetry: true) }
+                if recovered { return await run(task, isRetry: true) }
             }
             return .failed(reason: "相机未连接，请先在设备页连接后再试")
         }
 
-        let temp = tempURL(for: file)
+        let temp = task.tempPath.map { URL(fileURLWithPath: $0) } ?? tempURL(for: file)
         // 起点用 let：后面的 `download(...)` 只在内部推进自己的 offset，
         // 这个初值本身不会被重新赋值（原来写成 var 会报「never mutated」）。
         let offset: Int64 = fileExists(temp) ? fileSize(temp) : 0
@@ -386,7 +392,7 @@ final class TransferQueue: ObservableObject {
             // 断线：清理后重试一次
             if !isRetry {
                 let recovered = await awaitSession()
-                if recovered { return await run(file, isRetry: true) }
+                if recovered { return await run(task, isRetry: true) }
             }
             return .failed(reason: "传输中断（\(offset)/\(file.size) 字节），请检查连接后重试")
         } catch is CancellationError {
@@ -475,7 +481,7 @@ final class TransferQueue: ObservableObject {
         let deadline = Clock.now() + Self.reconnectWait
         while Clock.now() < deadline {
             // `sessionOrNil()` 返回 `PtpSession?`。原写法 `if let session = ..., session != nil`
-            // 的第二段恒为 true（解包后已是非可选），既产生「always returns true」告警，
+            // 的第二段恒为 true（样本解析后已是非可选），既产生「always returns true」告警，
             // 也让读者误以为它可能是空的可选。直接判非空即可。
             // 注意这是一次同步调用（client 是 @MainActor 属性、方法本身同步），不需要 await。
             if client?.sessionOrNil() != nil { return true }
@@ -491,7 +497,7 @@ final class TransferQueue: ObservableObject {
     }
 
     private func reportProgress(file: CameraFile, received: Int64) {
-        state = .downloading(handle: file.handle, received: received, total: file.size)
+        state = .downloading(identity: file.identityKey, received: received, total: file.size)
         let now = Clock.now()
         speedWindow.append((now, received))
         while let first = speedWindow.first, now - first.time > 2 {
@@ -504,7 +510,12 @@ final class TransferQueue: ObservableObject {
     }
 
     private func tempURL(for file: CameraFile) -> URL {
-        tempDirectory.appendingPathComponent("tmp_\(file.handle).bin")
+        let token = Data(file.identityKey.utf8)
+            .base64EncodedString()
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "=", with: "")
+        return tempDirectory.appendingPathComponent("tmp_\(token).bin")
     }
 
     private func fileExists(_ url: URL) -> Bool {

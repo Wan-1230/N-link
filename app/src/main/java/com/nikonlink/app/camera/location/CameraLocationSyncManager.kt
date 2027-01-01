@@ -11,6 +11,7 @@ import android.location.LocationManager
 import android.os.Bundle
 import android.os.Looper
 import android.os.SystemClock
+import android.annotation.SuppressLint
 import androidx.core.content.ContextCompat
 import com.nikonlink.app.shared.common.AppEventLogger
 import com.nikonlink.app.shared.common.AppSettings
@@ -400,12 +401,15 @@ class CameraLocationSyncManager @Inject constructor(
         }
     }
 
-    private fun bestLastKnownLocation(): Location? =
-        listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+    @SuppressLint("MissingPermission")
+    private fun bestLastKnownLocation(): Location? {
+        if (!hasPermission()) return null
+        return listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
             .mapNotNull { provider ->
                 runCatching { locationManager.getLastKnownLocation(provider) }.getOrNull()
             }
             .maxByOrNull { it.time }
+    }
 
     private fun hasPermission(): Boolean {
         val fine = ContextCompat.checkSelfPermission(

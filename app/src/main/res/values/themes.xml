@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- 黑白双色设计系统 · DayNight 主题（跟随系统自动切换深浅色） -->
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <style name="Theme.NLink" parent="Theme.Material3.DayNight.NoActionBar">
         <item name="colorPrimary">@color/primary</item>
         <item name="colorPrimaryVariant">@color/primary_variant</item>
@@ -23,7 +23,7 @@
         <item name="android:windowLightNavigationBar">?attr/isLightTheme</item>
         <item name="android:windowDrawsSystemBarBackgrounds">true</item>
         <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
-        <item name="android:windowOptOutEdgeToEdgeEnforcement">true</item>
+        <item name="android:windowOptOutEdgeToEdgeEnforcement" tools:targetApi="35">true</item>
         <item name="android:forceDarkAllowed">false</item>
         <item name="android:windowBackground">@color/background</item>
         <!-- 全局字体：系统无衬线字体，仅字重区分层级 -->

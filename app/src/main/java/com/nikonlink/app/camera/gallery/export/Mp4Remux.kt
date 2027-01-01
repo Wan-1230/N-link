@@ -11,7 +11,7 @@ import java.nio.ByteOrder
  * **不做的事**：不转码、不解码任何一帧、不重算任何 sample。这是「重封装」的定义 ——
  * 视频轨、音频轨的压缩数据按**原字节**搬走，只改容器里指向它们的位置信息。
  *
- * **做的事**（与本地逆向样本的调用面等价：`av_dict_copy` 拷元数据 +
+ * **做的事**（与本地协议样本的调用面等价：`av_dict_copy` 拷元数据 +
  * `av_interleaved_write_frame` 按原顺序写 + `av_packet_rescale_ts` 换算偏移）：
  * 1. 读原文件的盒结构，判断能否安全重封装；
  * 2. 把 `moov` 移到 `mdat` 之前（faststart），并**同步修补** `moov` 里所有

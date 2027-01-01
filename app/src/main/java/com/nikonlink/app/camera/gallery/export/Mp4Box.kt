@@ -17,7 +17,7 @@ import java.nio.ByteOrder
  *
  * 全部纯 JVM（`RandomAccessFile` 即可），可单测；不依赖 FFmpeg，不碰 Android。
  *
- * 事实来源：本地逆向样本的视频重封装由一个独立原生库完成，其可见调用面是
+ * 事实来源：本地协议样本的视频重封装由一个独立原生库完成，其可见调用面是
  * `avformat_write_header` / `av_interleaved_write_frame` / `av_packet_rescale_ts` /
  * `av_dict_copy` —— 即「读原容器 → 逐包换算时间基 → 交错写新容器 → 拷元数据」。
  * 本类对应第一步。

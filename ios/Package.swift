@@ -44,10 +44,9 @@ let package = Package(
         .target(
             name: "NLink",
             path: "NLink",
-            exclude: [
-                // 纯资源目录（Info.plist、LaunchScreen、AppIcon）不打进编译单元。
-                "Resources"
-            ],
+            exclude: ["App", "DesignSystem", "Features", "Resources"],
+            sources: ["Core", "Studio"],
+            resources: [.copy("Studio/Media/studio_camera.jpg")],
             swiftSettings: [
                 // 与安卓端 Kotlin 2.1 的严格度对齐：不做隐式转换、要求完整并发检查。
                 // `.enableUpcomingFeature` 里没有与 Kotlin 等价的全集，

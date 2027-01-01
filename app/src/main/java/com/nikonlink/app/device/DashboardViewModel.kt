@@ -43,9 +43,11 @@ class DashboardViewModel @Inject constructor(
     val settings: com.nikonlink.app.shared.common.AppSettings,
     private val ftpServer: com.nikonlink.app.device.ftp.FtpPushServer,
     private val apConnection: com.nikonlink.app.device.ap.ApConnectionService,
+    private val ble: com.nikonlink.app.device.ble.BleManager,
 ) : ViewModel() {
 
     val connectionState: StateFlow<ConnectionState> = connectionManager.connectionState
+    val bluetoothState = ble.connectionState
     val metrics: StateFlow<ConnectionMetrics> = connectionManager.connectionMetrics
     val statusMessage: StateFlow<String> = connectionManager.statusMessage
     val connectionHint: StateFlow<ConnectionHint?> = connectionManager.connectionHint
@@ -110,14 +112,12 @@ class DashboardViewModel @Inject constructor(
     val wifiScanError: StateFlow<String?> = _wifiScanError.asStateFlow()
 
     fun scanWifi() {
-        _isWifiScanning.value = true
-        _wifiDeviceList.value = emptyList()
-        _wifiScanError.value = null
-        val hotspotMode = settings.staSubMode == com.nikonlink.app.shared.common.AppSettings.STA_MODE_PHONE_HOTSPOT
+        if (wifiScanJob?.isActive == true) return
         wifiScanJob = viewModelScope.launch {
             _isWifiScanning.value = true
             _wifiDeviceList.value = emptyList()
             _wifiScanError.value = null
+            _wifiScanStats.value = null
             val hotspotMode = settings.staSubMode == com.nikonlink.app.shared.common.AppSettings.STA_MODE_PHONE_HOTSPOT
             try {
                 val candidates = connectionManager.scanWifiCameras(hotspotMode = hotspotMode)
@@ -148,6 +148,12 @@ class DashboardViewModel @Inject constructor(
 
     fun stopScan() {
         connectionManager.stopScan()
+    }
+
+    fun stopWifiScan() {
+        wifiScanJob?.cancel()
+        wifiScanJob = null
+        _isWifiScanning.value = false
     }
 
     fun connectToDevice(address: String) {
@@ -203,14 +209,25 @@ class DashboardViewModel @Inject constructor(
 
     /** 显式主机配对（PC 主机注册）。 */
     fun pairAp() {
-        viewModelScope.launch {
-            runCatching { apClient.pair() }
-                .onFailure { apConnection.logFailure("pairAp", it) }
+        if (!apConnection.isConnected() || apConnectJob?.isActive == true) return
+        apConnectJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                apClient.pair()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                apConnection.logFailure("pairAp", e)
+                if (apState.value is com.camerakit.api.CameraState.Connecting) apConnection.disconnect()
+            }
         }
     }
 
     /** 断开 AP 连接。 */
-    fun disconnectAp() = apConnection.disconnect()
+    fun disconnectAp() {
+        apConnectJob?.cancel()
+        apConnectJob = null
+        apConnection.disconnect()
+    }
 
     /** 当前 AP 会话（未连接为 null）。 */
     fun apSession(): com.camerakit.api.CameraSession? = apClient.session()
@@ -366,7 +383,7 @@ class DashboardViewModel @Inject constructor(
         // 等它退出（最多 3 秒）再清一次，保证界面最终停在「未连接」而不是「连接失败」。
         viewModelScope.launch {
             kotlinx.coroutines.withTimeoutOrNull(3_000) { cancelledApJob?.join() }
-            apConnection.disconnect()
+            if (apConnectJob == null) apConnection.disconnect()
         }
         Timber.tag("DashboardVM").i("Connection flows cancelled by user")
     }

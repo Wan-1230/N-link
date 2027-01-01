@@ -703,7 +703,7 @@ struct GalleryView: View {
             Spacer()
             if task.status != .downloading, task.status != .completed {
                 Button {
-                    env.transfer.removeTask(handle: task.file.handle)
+                    env.transfer.removeTask(task.file)
                 } label: {
                     Text("移除")
                         .font(NlText.foot)
@@ -722,7 +722,8 @@ struct GalleryView: View {
         switch task.status {
         case .pending: return "排队中"
         case .downloading:
-            if case .downloading(_, let received, let total) = env.transfer.state, total > 0 {
+            if case .downloading(let identity, let received, let total) = env.transfer.state,
+               identity == task.file.identityKey, total > 0 {
                 let pct = Int(Double(received) / Double(total) * 100)
                 return "下载中 \(pct)%"
             }

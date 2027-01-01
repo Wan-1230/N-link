@@ -5,7 +5,7 @@
 //  PTP 会话层（对应安卓 `com/camerakit/ptp/PtpSession.kt`）：在任意 PtpLink 之上
 //  提供统一相机操作。无线三条通道（AP / STA）共用这一层。
 //
-//  会话序（逆向实现 v1.0.257 诊断日志实证）：OpenSession(0x1002, 随机会话号) → GetDeviceInfo。
+//  会话序（基准实现 v1.0.257 诊断日志实证）：OpenSession(0x1002, 随机会话号) → GetDeviceInfo。
 //  分段读优先标准 GetPartialObject(0x101B)；设备能力含 0x9431 时按需切尼康扩展路径。
 //
 
@@ -30,7 +30,7 @@ final class PtpSession: CameraSession, @unchecked Sendable {
 
     init(link: any PtpLink, sessionId: UInt32? = nil, log: @escaping @Sendable (String) -> Void = { _ in }) {
         self.link = link
-        // 随机会话号（逆向实现实证：如 804956382），避免与相机残留会话冲突
+        // 随机会话号（基准实现实证：如 804956382），避免与相机残留会话冲突
         self.sessionId = sessionId ?? UInt32.random(in: 1...0x7FFF_FFFF)
         self.log = log
     }
@@ -49,7 +49,7 @@ final class PtpSession: CameraSession, @unchecked Sendable {
         log("DeviceInfo: \(info.manufacturer) \(info.model) \(info.deviceVersion) ops=\(info.operationsSupported.count)")
     }
 
-    /// 关闭会话链路。传输层关闭即隐含 PTP 会话关闭（与逆向实现
+    /// 关闭会话链路。传输层关闭即隐含 PTP 会话关闭（与基准实现
     /// 「transport close requested sendCloseSession」的跳过语义一致）。
     func close() async {
         opened = false
@@ -209,7 +209,7 @@ final class PtpSession: CameraSession, @unchecked Sendable {
         )
     }
 
-    // MARK: - 配对（PC 主机注册，逆向实现实证）
+    // MARK: - 配对（PC 主机注册，基准实现实证）
 
     /// 0x952B 预备：data-in 返回相机侧展示的字符串（载荷前 8 字节为头部）。
     func hostRegisterPrepare(timeoutMs: TimeInterval = 30) async throws -> String {

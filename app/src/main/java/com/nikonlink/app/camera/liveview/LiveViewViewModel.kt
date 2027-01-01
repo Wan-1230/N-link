@@ -14,11 +14,14 @@ import javax.inject.Inject
  */
 @HiltViewModel
 class LiveViewViewModel @Inject constructor(
-    private val liveViewManager: LiveViewManager
+    private val liveViewManager: LiveViewManager,
+    private val cameraLiveViewSource: CameraLiveViewSource
 ) : ViewModel() {
 
     val liveViewState: StateFlow<LiveViewState> = liveViewManager.liveViewState
     val latestFrame: SharedFlow<LiveViewFrame> = liveViewManager.latestFrame
+    /** 统一监看输入契约，供后续 UVC/HDMI 监看页面复用。 */
+    val monitorFrames: kotlinx.coroutines.flow.Flow<MonitorFrame> = cameraLiveViewSource.frames
     val fps: StateFlow<Int> = liveViewManager.fps
     val latency: StateFlow<Long> = liveViewManager.latency
     val gridOverlay: StateFlow<GridOverlay> = liveViewManager.gridOverlay

@@ -53,9 +53,11 @@ class AppSettings @Inject constructor(
 
         /** STA 架构 B：FTP 推送收图（PRD §4.5 备选；相机主动推给本机，无需注册） */
         const val STA_ARCH_FTP = "ftp"
+
     }
 
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
 
     /** 下载画质：原图 / 压缩（仅对 JPG 重编码，RAW 原样） */
     var downloadQuality: String
@@ -219,6 +221,10 @@ class AppSettings @Inject constructor(
         get() = prefs.getString("export_template_id", "") ?: ""
         set(value) = prefs.edit().putString("export_template_id", value).apply()
 
+    var exportBrandLogoId: String
+        get() = prefs.getString("export_brand_logo", "").orEmpty()
+        set(value) = prefs.edit().putString("export_brand_logo", value).apply()
+
     /** FR-61：自定义水印文字 */
     var exportWatermarkText: String
         get() = prefs.getString("export_watermark_text", "") ?: ""
@@ -258,6 +264,16 @@ class AppSettings @Inject constructor(
     var exportNp3Strength: Int
         get() = prefs.getInt("export_np3_strength", 100)
         set(value) = prefs.edit().putInt("export_np3_strength", value.coerceIn(0, 100)).apply()
+
+    /** 内置风格滤镜（内置滤镜规范 50 个 CuratedNp3FilterDefinition）的 id；null = 未选 */
+    var exportFilterId: String?
+        get() = prefs.getString("export_filter_id", null)
+        set(value) = prefs.edit().putString("export_filter_id", value).apply()
+
+    /** 内置滤镜强度 0..100（默认 100；0 = 旁路） */
+    var exportFilterStrength: Int
+        get() = prefs.getInt("export_filter_strength", 100)
+        set(value) = prefs.edit().putInt("export_filter_strength", value.coerceIn(0, 100)).apply()
 
     /** FR-63：颗粒强度 0..100（0 = 关） */
     var exportGrain: Int

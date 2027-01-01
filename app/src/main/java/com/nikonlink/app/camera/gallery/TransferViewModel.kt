@@ -61,8 +61,6 @@ class TransferViewModel @Inject constructor(
 
     companion object {
         private const val TAG = "TransferVM"
-        /** 「已下载」状态与媒体库对账的最小间隔（非强制路径），避免频繁扫媒体库 */
-        private const val RECONCILE_COOLDOWN_MS = 5_000L
 
         /**
          * 拍摄完成 → 拉取相册的合并窗口（优化项 3）。
@@ -194,9 +192,6 @@ class TransferViewModel @Inject constructor(
     /** F2：已下载判定集合（传输历史按 handle 查询，传输状态变化时增量刷新） */
     private val _downloadedHandles = MutableStateFlow<Set<Int>>(emptySet())
     val downloadedHandles: StateFlow<Set<Int>> = _downloadedHandles.asStateFlow()
-
-    /** 上次与本地媒体库对账的时间戳（v1.3.0，`reconcileWithLocalMedia` 冷却用） */
-    private var lastReconcileAt = 0L
 
     /**
      * 正在增量抓取的"新照片"句柄（v1.3.0 需求 5）。
@@ -460,29 +455,11 @@ class TransferViewModel @Inject constructor(
     val statusMessage: StateFlow<String> = connectionManager.statusMessage
     val usbState: StateFlow<UsbConnectionState> = usbPtpManager.usbState
 
-    /**
-     * 相机是否就绪（任一通道可用）。
-     *
-     * 三个来源都必须覆盖：
-     * - `FULLY_CONNECTED`：相机链路完全就绪（WiFi 直连 / BLE+WiFi 双通道 / 其它直连，
-     *   2026-10-12 起不按通道名想当然，见 ConnectionManager 状态文案清理）
-     * - `BLE_CONNECTED`：BLE 通道在线（配对升级中）；WiFi 直连掉线不再落此态
-     *   （2026-10-12 断连自动处理改走 HeartbeatTimeout → ERROR_WAITING_RETRY）
-     * - `UsbConnectionState.CONNECTED`：USB 有线通道**不进连接状态机**
-     *   （ConnectionManager 对 usbState 只打日志），纯 USB 场景必须单独判定
-     *
-     * 用 Eagerly 是为了冷启动时就能拿到初值：MainActivity 的四个 Fragment 常驻，
-     * TransferFragment 的 onViewCreated 全程只跑一次，若用 Lazily 则首次收集前
-     * 拿不到真实状态，已连相机时冷启动就不会自动加载（AC-2）。
-     */
+    /** 直接观察三条可读存储卡的会话。蓝牙配对和热点入网期间还没有可用的 PTP 会话。 */
     val cameraReady: StateFlow<Boolean> = combine(
-        connectionState,
-        usbState
-    ) { conn, usb ->
-        conn == ConnectionState.FULLY_CONNECTED ||
-            conn == ConnectionState.BLE_CONNECTED ||
-            usb == UsbConnectionState.CONNECTED
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+        ptpSession.sessionState, usbState, apConnection.state,
+    ) { _, _, _ -> transferManager.hasActiveSession() }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, transferManager.hasActiveSession())
 
     /** 相册加载守卫：防止自动刷新与手动刷新并发跑两个 fetchPhotoList */
     private val loadingGuard = AtomicBoolean(false)
@@ -582,54 +559,15 @@ class TransferViewModel @Inject constructor(
     }
 
     /** 查询当前相机列表中已成功下载过的 handle 子集（传输历史批量查询 + 本地媒体对账） */
-    private suspend fun refreshDownloadedHandles(forceReconcile: Boolean = false) {
-        val handles = _photoList.value.map { it.handle }.filter { it > 0 }
-        if (handles.isEmpty()) {
+    private suspend fun refreshDownloadedHandles() {
+        val files = _photoList.value.filter { it.handle > 0 }
+        if (files.isEmpty()) {
             _downloadedHandles.value = emptySet()
             return
         }
-        val fromHistory = transferManager.queryDownloadedHandles(handles)
-        _downloadedHandles.value = reconcileWithLocalMedia(fromHistory, forceReconcile)
-    }
-
-    /**
-     * 「已下载」状态自愈（v1.3.0，需求 3）。
-     *
-     * 传输历史只记录"下载成功过"，不感知本地文件后来是否被删除：
-     * - App 内删除（本地照片页删除）→ 已即时触发本方法；
-     * - App 外删除（系统相册 / 文件管理器）→ 靠这里与媒体库对账兜住。
-     *
-     * 做法：拿本地 /N-Link 目录下的真实文件（文件名 + 大小）与传输记录比对，
-     * 对不上的记录连同 transfer_history 一起回收 → 相机照片页角标消失、
-     * 「未下载」筛选下重新出现、剩余进度计数回升。
-     *
-     * 无媒体权限时不做对账（避免把"读不到"误判成"已删除"），只保留 App 内删除那条路径。
-     * 非强制调用时带 5 秒冷却，避免每次静默同步都扫一遍媒体库。
-     */
-    private suspend fun reconcileWithLocalMedia(
-        downloaded: Set<Int>,
-        force: Boolean = false
-    ): Set<Int> {
-        if (downloaded.isEmpty() || !hasMediaPermission()) return downloaded
-        val now = System.currentTimeMillis()
-        if (!force && now - lastReconcileAt < RECONCILE_COOLDOWN_MS) return downloaded
-        lastReconcileAt = now
-        return runCatching {
-            val localKeys = withContext(Dispatchers.IO) {
-                queryLocalMedia().map { it.fileName to it.size }.toSet()
-            }
-            val records = transferManager.completedTransferRecords()
-                .filter { it.fileHandle in downloaded }
-            if (records.isEmpty()) return@runCatching downloaded
-            val gone = records.filterNot { (it.fileName to it.fileSize) in localKeys }
-            if (gone.isEmpty()) return@runCatching downloaded
-            transferManager.forgetDownloads(gone.map { it.fileHandle })
-            Timber.tag(TAG).i("Reconciled ${gone.size} downloaded photos: local file gone")
-            downloaded - gone.map { it.fileHandle }.toSet()
-        }.getOrElse {
-            Timber.tag(TAG).w(it, "Reconcile downloaded state failed")
-            downloaded
-        }
+        // 每张照片都带来源、文件名、大小和时间。TransferManager 只把已核验的
+        // 本地副本投影到句柄，遇到同句柄异照片时整组保持未确认。
+        _downloadedHandles.value = transferManager.queryDownloadedHandles(files)
     }
 
     /** UI 层订阅：批量下载完成后弹「是否清除这些标记」（载荷 = 可清除张数，0 不弹） */
@@ -1036,12 +974,12 @@ class TransferViewModel @Inject constructor(
             AlbumSource.MARKED -> {
                 // 首次进入标记栏时刷新一次已下载判定，保证「跳过已下载」开关立即生效；
                 // 强制对账一次（不受冷却限制），用户在系统相册删过照片也能立刻反映
-                viewModelScope.launch { refreshDownloadedHandles(forceReconcile = true) }
+                viewModelScope.launch { refreshDownloadedHandles() }
             }
             // 优化项 3：拍摄时若不在本页而留下了补拉标记，切回来时立刻补上
             AlbumSource.CAMERA -> {
                 // 切进相机照片页同样强制对账：外部删除的照片在这里应当已是「未下载」
-                viewModelScope.launch { refreshDownloadedHandles(forceReconcile = true) }
+                viewModelScope.launch { refreshDownloadedHandles() }
                 if (pendingCaptureSync) scheduleCaptureSync()
             }
         }
@@ -1094,7 +1032,6 @@ class TransferViewModel @Inject constructor(
             // 拍摄时间：DATE_TAKEN 由系统在索引时从 EXIF 的 DateTimeOriginal 提取（毫秒），
             // 拿不到时回退 DATE_MODIFIED（秒）。逐个用 ExifInterface 打开文件读原始 EXIF
             // 会退化成 O(n) 次 IO，这里直接用索引列，性能上是 O(1)。
-            MediaStore.MediaColumns.DATE_TAKEN,
             MediaStore.MediaColumns.DATE_MODIFIED
         )
         val selection = "${MediaStore.Files.FileColumns.RELATIVE_PATH} LIKE ? AND (" +
@@ -1118,7 +1055,6 @@ class TransferViewModel @Inject constructor(
             val mimeIndex = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.MIME_TYPE)
             val sizeIndex = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.SIZE)
             // DATE_TAKEN 不是 Files 表的保证列，用 getColumnIndex（返回 -1）而非 ...OrThrow
-            val takenIndex = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_TAKEN)
             val modifiedIndex = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
             while (cursor.moveToNext()) {
                 val id = cursor.getLong(idIndex)
@@ -1133,7 +1069,7 @@ class TransferViewModel @Inject constructor(
                     formatCode = 0,
                     storageId = id.toInt(),
                     format = classifyLocalFormat(name, mime),
-                    captureTimeMillis = resolveLocalCaptureTime(cursor, takenIndex, modifiedIndex)
+                    captureTimeMillis = resolveLocalCaptureTime(cursor, -1, modifiedIndex)
                 )
             }
         }
@@ -1249,7 +1185,7 @@ class TransferViewModel @Inject constructor(
             _message.value = if (deleted > 0) "已删除 $deleted 个本地文件" else "删除失败，请检查文件权限"
             // v1.3.0（需求 3）：本地文件没了 → 相机照片页的「已下载」状态必须同步恢复为未下载
             // （角标消失、「未下载」筛选下重新出现、剩余进度回升）。强制对账一次，不受冷却限制。
-            if (deleted > 0) refreshDownloadedHandles(forceReconcile = true)
+            if (deleted > 0) refreshDownloadedHandles()
         }
     }
 
@@ -1848,6 +1784,10 @@ class TransferViewModel @Inject constructor(
         transferManager.enqueue(expanded)
     }
 
+    val pauseAfterCurrent: StateFlow<Boolean> = transferManager.pauseAfterCurrent
+    val deferTransferStart: StateFlow<Boolean> = transferManager.deferTransferStart
+    fun setPauseAfterCurrent(enabled: Boolean) = transferManager.setPauseAfterCurrent(enabled)
+    fun setDeferTransferStart(enabled: Boolean) = transferManager.setDeferTransferStart(enabled)
     fun pauseTransfer() = transferManager.pause()
     fun resumeTransfer() = transferManager.resume()
     fun cancelAll() = transferManager.cancelAll()

@@ -13,6 +13,9 @@ import timber.log.Timber
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -332,7 +335,7 @@ class UpdateChecker @Inject constructor(
     /** ISO8601 时间戳 → yyyy-MM-dd（F6 弹窗日期展示；解析失败返回 null 不阻塞更新流程） */
     private fun formatPublishDate(raw: String): String? = runCatching {
         val instant = java.time.Instant.parse(raw)
-        java.time.LocalDate.ofInstant(instant, java.time.ZoneId.systemDefault()).toString()
+        SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date.from(instant))
     }.getOrNull()
 
     /** 发起请求，返回响应体；非 200 抛 [UpdateHttpException]，读不到正文返回 null */

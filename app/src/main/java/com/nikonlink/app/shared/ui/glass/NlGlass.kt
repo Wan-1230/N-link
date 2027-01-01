@@ -7,6 +7,7 @@ import android.view.View
 import android.view.Window
 import android.view.WindowManager
 import android.view.animation.PathInterpolator
+import android.os.Build
 import androidx.appcompat.app.AlertDialog
 import androidx.core.content.ContextCompat
 import com.google.android.material.bottomsheet.BottomSheetDialog
@@ -132,7 +133,7 @@ object NlGlass {
     }
 
     private fun rampBlur(window: Window, blur: Boolean, maxPx: Int, t: Float) {
-        if (blur) {
+        if (blur && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             runCatching {
                 window.attributes = window.attributes.apply {
                     blurBehindRadius = (maxPx * t).toInt()

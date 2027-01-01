@@ -4,7 +4,7 @@
 //
 //  PTP/IP 链路（Wi-Fi AP / STA 共用）。对应安卓 `com/camerakit/ptpip/PtpIpLink.kt`。
 //
-//  握手序（逆向实现静态分析 + gphoto ptpip 文档互证 + 本项目真机日志）：
+//  握手序（基准实现静态分析 + gphoto ptpip 文档互证 + 本项目真机日志）：
 //   1. 命令 socket 连接 host:15740，发 InitCommand = GUID(16) + UTF-16LE 主机名 + 版本 0x00010000；
 //   2. 收 InitCommandAck = ConnectionID + 相机 GUID + 相机名；type5 = InitFail（相机拒绝）；
 //   3. **等 650ms**（见下）；

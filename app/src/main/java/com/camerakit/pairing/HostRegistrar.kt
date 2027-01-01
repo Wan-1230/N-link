@@ -6,7 +6,7 @@ import com.camerakit.ptp.PtpSession
 import kotlinx.coroutines.delay
 
 /**
- * 主机配对（基准实现「PC 主机注册」流程，逆向实证）：
+ * 主机配对（基准实现「PC 主机注册」流程，协议验证结果）：
  *
  * 1. `0x952B` 预备（data-in 返回相机侧展示字符串）；
  * 2. 等待用户在相机「主机确认」界面确认本机（基准实现 等待 8500ms，可配置）；

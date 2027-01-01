@@ -7,6 +7,8 @@ import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
 import com.nikonlink.app.camera.location.CameraLocationSyncManager
 import com.nikonlink.app.device.service.ConnectionHealthWorker
+import com.nikonlink.app.studio.ExportJobStore
+import com.nikonlink.app.studio.ExportRecoveryWorker
 import com.nikonlink.app.shared.common.AppEventLogger
 import androidx.work.WorkManager
 import dagger.hilt.android.HiltAndroidApp
@@ -29,6 +31,9 @@ class NLinkApp : Application(), Configuration.Provider {
     @Inject
     lateinit var cameraLocationSyncManager: CameraLocationSyncManager
 
+    @Inject
+    internal lateinit var exportJobStore: ExportJobStore
+
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder()
             .setWorkerFactory(workerFactory)
@@ -45,6 +50,7 @@ class NLinkApp : Application(), Configuration.Provider {
         initLogging()
         createNotificationChannels()
         scheduleHealthCheck()
+        scheduleExportRecovery()
         // 只观察前台/连接/权限，不改连接链路；关闭时立即停更。
         cameraLocationSyncManager.start()
     }
@@ -85,5 +91,9 @@ class NLinkApp : Application(), Configuration.Provider {
      */
     private fun scheduleHealthCheck() {
         ConnectionHealthWorker.schedule(WorkManager.getInstance(this))
+    }
+
+    private fun scheduleExportRecovery() {
+        ExportRecoveryWorker.schedulePending(WorkManager.getInstance(this), exportJobStore)
     }
 }

@@ -49,6 +49,16 @@ class ExportTemplatesTest {
     }
 
     @Test
+    fun `协议验证模板族的关键入口都落在统一渲染器`() {
+        assertEquals(FrameTemplate.RenderMode.BLURRED_BACKDROP, ExportTemplates.byId("background_blur")?.renderMode)
+        assertEquals(FrameTemplate.RenderMode.DUAL_WATERMARK, ExportTemplates.byId("watermark_side")?.renderMode)
+        assertEquals(FrameTemplate.RenderMode.LEICA_MARK, ExportTemplates.byId("leica_style")?.renderMode)
+        assertEquals(FrameTemplate.RenderMode.CORNER_METADATA, ExportTemplates.byId("simple_border_top_left")?.renderMode)
+        assertEquals(FrameTemplate.RenderMode.MOVIE_SUBTITLE, ExportTemplates.byId("movie_subtitle")?.renderMode)
+        assertEquals(FrameTemplate.RenderMode.TICKET_CARD, ExportTemplates.byId("template_travel_ticket")?.renderMode)
+    }
+
+    @Test
     fun `自产素材无外部商标名或路径`() {
         val banned = listOf("nikon", "canon", "sony", "fuji" + "film", "kodak")
         for (t in ExportTemplates.ALL) {

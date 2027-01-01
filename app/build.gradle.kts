@@ -1,12 +1,14 @@
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.hilt)
     alias(libs.plugins.ksp)
 }
 
 // 本机签名配置（local.properties，不入库；缺失时回退 debug 签名便于开发构建）
 import java.util.Properties
+import com.android.build.gradle.api.ApkVariantOutput
 
 val signingProps = Properties().apply {
     val f = rootProject.file("local.properties")
@@ -28,8 +30,8 @@ android {
         applicationId = "com.nikonlink.app"
         minSdk = 29 // Android 10 - PRD requirement: BLE 5.0 full support
         targetSdk = 35
-        versionCode = 41
-        versionName = "3.5.0"
+        versionCode = 43
+        versionName = "4.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -93,7 +95,7 @@ android {
     }
 
     buildFeatures {
-        viewBinding = true
+        compose = true
         buildConfig = true
     }
 
@@ -104,14 +106,37 @@ android {
     }
 }
 
+// 所有 APK 都带版本号和构建类型，避免多个版本的安装包都叫 app-debug.apk。
+// 例：N-Link-4.0.0-debug.apk、N-Link-4.0.0-release.apk。
+@Suppress("DEPRECATION")
+android.applicationVariants.all {
+    val variant = this
+    outputs.all {
+        val output = this as? ApkVariantOutput
+        if (output != null) {
+            val version = variant.versionName.removeSuffix("-${variant.buildType.name}")
+            output.outputFileName = "N-Link-$version-${variant.buildType.name}.apk"
+        }
+    }
+}
+
 dependencies {
+    implementation(platform("androidx.compose:compose-bom:2025.02.00"))
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-extended")
+    implementation("androidx.compose.animation:animation")
+    implementation("androidx.activity:activity-compose:${libs.versions.activityKtx.get()}")
+    implementation("androidx.navigation:navigation-compose:${libs.versions.navigation.get()}")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:${libs.versions.lifecycle.get()}")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:${libs.versions.lifecycle.get()}")
+    implementation("io.coil-kt:coil-compose:2.7.0")
+
     // AndroidX Core
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.appcompat)
     implementation(libs.material)
     implementation(libs.androidx.constraintlayout)
     implementation(libs.androidx.activity.ktx)
-    implementation(libs.androidx.fragment.ktx)
     implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")
 
     // Lifecycle
@@ -136,17 +161,9 @@ dependencies {
     implementation(libs.room.ktx)
     ksp(libs.room.compiler)
 
-    // Navigation
-    implementation(libs.navigation.fragment.ktx)
-    implementation(libs.navigation.ui.ktx)
-    // 照片预览页左右滑动切换上一张/下一张
-    implementation(libs.viewpager2)
-
     // WorkManager
     implementation(libs.work.runtime.ktx)
     implementation(libs.work.hilt)
-
-    // Image Loading
 
     // EXIF metadata (预览页拍摄信息)
     implementation(libs.androidx.exifinterface)

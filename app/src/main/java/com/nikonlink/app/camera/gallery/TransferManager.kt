@@ -37,12 +37,8 @@ import com.nikonlink.app.camera.data.TransferRepository
 import com.nikonlink.app.shared.common.AppEventLogger
 import com.nikonlink.app.shared.ui.glass.UiFlags
 import com.nikonlink.app.shared.common.AppSettings
-import com.nikonlink.app.shared.data.NLinkDatabaseEntryPoint
-import com.nikonlink.app.shared.data.TransferHistoryDao
 import com.nikonlink.app.shared.data.TransferRecord
-import com.nikonlink.app.shared.data.findTransferredHandlesBatch
 import com.nikonlink.app.shared.metrics.BaselineMetrics
-import dagger.hilt.android.EntryPointAccessors
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
@@ -173,34 +169,17 @@ class TransferManager @Inject constructor(
         private const val REQ_CODE_VIEW = 2101
         private const val REQ_CODE_SHARE = 2102
 
-        /** 可以重新排队的任务状态（再点下载 / 「重试失败」） */
-        private val RETRYABLE_STATUSES = setOf(TransferTaskStatus.FAILED, TransferTaskStatus.CANCELLED)
-        /** 已结束、可从队列清除的任务状态 */
-        private val FINISHED_STATUSES = setOf(
-            TransferTaskStatus.COMPLETED, TransferTaskStatus.FAILED, TransferTaskStatus.CANCELLED
-        )
-
         /** 深链附加位：通知「查看」落相册页本地照片源 */
         const val EXTRA_OPEN_GALLERY_LOCAL = "open_gallery_local"
     }
 
     private var scope: CoroutineScope? = null
 
-    // S3（队列状态线程安全）：主线程（UI 点击 → enqueue）与协程线程（下载完成回调）
-    // 会并发读写下面这组状态，统一由 queueMutex 保护。
-    // 约定：临界区内只做内存状态修改，不做任何 IO / 下载，避免长时间占锁。
-    private val queueMutex = Mutex()
-    private val transferQueue = mutableListOf<TransferTask>()
-    private var currentTask: TransferTask? = null
+    // 同步登记任务、作业和控制请求，查库、文件操作和下载均在锁外。
+    private val queueState = TransferQueueState()
+    private val queueStore = TransferQueueStore(context)
+    private val queuePersistenceLock = Any()
     private var currentJob: Job? = null
-    private var isPaused = false
-
-    /**
-     * S2：入队阶段批量查「这批 handle 里哪些已传输」用的 DAO。
-     * 本类由 AppModule 手动构造，无法追加构造器参数，改用 Hilt EntryPoint 懒取。
-     */
-    @Volatile
-    private var historyDao: TransferHistoryDao? = null
 
     private var autoSyncJob: Job? = null
     private var lastAutoSyncAt = 0L
@@ -213,7 +192,6 @@ class TransferManager @Inject constructor(
     /** 镜头 EXIF 扫描串行化：设备页与相册页可能同时触发，避免重复扫同一批对象 */
     private val lensExifMutex = Mutex()
 
-    private val batchMutex = Mutex()
     private val batchFiles = mutableListOf<BatchEntry>()
     private var batchStartedAt = 0L
     private var batchFailed = 0
@@ -229,20 +207,11 @@ class TransferManager @Inject constructor(
     private fun staDirect(transport: CameraTransport = currentTransport()): Boolean =
         transport === ptpTransport && staAlbum.isDirectActive()
 
-    private val _transferState = MutableStateFlow<TransferState>(TransferState.Idle)
+    private val _transferState = queueState.transferState
     val transferState: StateFlow<TransferState> = _transferState.asStateFlow()
-
-    private val _queue = MutableStateFlow<List<TransferTask>>(emptyList())
-
-    /**
-     * 发布队列快照（调用方须持有 queueMutex，或在 start() 之前）。
-     * 任务对象是原地改状态的，必须逐个 copy：只 toList() 的话新旧列表元素是同一批引用，
-     * StateFlow 判等相同就不发射，界面拿不到状态变化。
-     */
-    private fun publishQueue() {
-        _queue.value = transferQueue.map { it.copy() }
-    }
-    val queue: StateFlow<List<TransferTask>> = _queue.asStateFlow()
+    val queue: StateFlow<List<TransferTask>> = queueState.queue
+    val pauseAfterCurrent: StateFlow<Boolean> = queueState.pauseAfterCurrent
+    val deferTransferStart: StateFlow<Boolean> = queueState.deferTransferStart
 
     /** 全链路优化: 面向用户的消息流（成功/失败/通道切换都有反馈，不再静默） */
     private val _message = MutableStateFlow("")
@@ -290,6 +259,17 @@ class TransferManager @Inject constructor(
         _transferSpeedBps.value = 0
     }
 
+    /** 取消后的尾部回调不能覆盖暂停/清空状态。队列是否排空由 finishTask 判定。 */
+    private fun publishDownloadState(job: Job, state: TransferState) {
+        synchronized(queueState) {
+            if (!job.isActive) return
+            if (state is TransferState.Downloading) updateTransferSpeed(state.received)
+            else resetTransferSpeed()
+            if (state is TransferState.Idle && queueState.current != null) return
+            _transferState.value = state
+        }
+    }
+
     /** 当前生效的数据通道（UI 展示用）：按连接偏好选择，断线自动回退另一通道 */
     fun activeChannel(): String = when {
         apTransport.isConnected -> "AP 直连"
@@ -309,7 +289,15 @@ class TransferManager @Inject constructor(
 
     fun start(scope: CoroutineScope) {
         this.scope = scope
+        val restoredEntries = queueStore.read()
+        synchronized(queueState) {
+            queueState.restore(restoredEntries)
+        }
         Timber.tag(TAG).i("TransferManager started")
+        if (queue.value.isNotEmpty()) {
+            postMessage("已恢复 ${queue.value.size} 个未完成传输任务，等待相机连接")
+            processQueue()
+        }
     }
 
     /**
@@ -325,19 +313,13 @@ class TransferManager @Inject constructor(
         autoSyncJob = scope?.launch {
             try {
                 lastAutoSyncAt = System.currentTimeMillis()
-                if (isPaused) return@launch
+                if (synchronized(queueState) { queueState.isPaused }) return@launch
                 val photos = fetchPhotoList()
                 if (photos.isEmpty()) return@launch
                 // 按 handle 倒序取最新照片，过滤掉已传输过的
-                val newestFirst = photos.sortedByDescending { it.handle }
-                val newFiles = mutableListOf<CameraFile>()
-                for (photo in newestFirst) {
-                    if (newFiles.size >= AUTO_SYNC_MAX_FILES) break
-                    val done = runCatching {
-                        transferRepository.isAlreadyTransferred(photo.handle)
-                    }.getOrDefault(false)
-                    if (!done) newFiles.add(photo)
-                }
+                val downloaded = queryDownloadedKeys(photos)
+                val newFiles = photos.sortedByDescending { it.handle }
+                    .filterNot { it.transferKey in downloaded }.take(AUTO_SYNC_MAX_FILES)
                 if (newFiles.isNotEmpty()) {
                     Timber.tag(TAG).i("Auto sync: ${newFiles.size} new photos")
                     enqueue(newFiles)
@@ -354,28 +336,30 @@ class TransferManager @Inject constructor(
     }
 
     fun stop() {
-        cancelAll()
+        autoSyncJob?.cancel()
+        synchronized(queueState) {
+            queueState.pause()
+            currentJob?.cancel()
+            resetTransferSpeed()
+        }
+        // 应用被系统回收或连接服务重建时保留未完成任务和临时文件，
+        // 下次 start() 会恢复它们。用户主动清空队列仍走 cancelAll()。
+        persistQueue()
         scope = null
     }
 
-    /**
-     * 当前是否有原图批量传输在跑（PRD v2.2 G9）。
-     *
-     * 用途是让 UI 层在传输期间**让路**：缩略图（0x100A 小图 / 0x90C4 高清）与原图分块
-     * 走的是同一条串行 PTP 命令通道，网格持续插队的请求会把「单张下载」的吞吐拖垮
-     * —— 这就是「全屏页单张很快、网格批量下载每张都慢」的成因。
-     * 关掉 [ConnFlags.TRANSFER_THUMB_YIELD] 后恒为 false，回到抢占通道的旧行为。
-     */
-    /**
-     * FR-85：请求「当前项完成后暂停」——复用既有 [pauseTransfer] 语义，
-     * 唯一区别是幂等且不打断正在写的块。监看开播前由 LiveViewManager 调用。
-     */
-    fun pauseAfterCurrent() {
-        if (_transferState.value is TransferState.Downloading ||
-            _queue.value.any { it.status == TransferTaskStatus.PENDING }
-        ) {
-            runCatching { pause() }
+    /** FR-85：监看和手动请求共用当前项结束后暂停的语义。 */
+    fun pauseAfterCurrent() = setPauseAfterCurrent(true)
+
+    fun setPauseAfterCurrent(enabled: Boolean) {
+        synchronized(queueState) {
+            queueState.setPauseAfterCurrent(enabled && currentJob?.isActive == true)
         }
+    }
+
+    fun setDeferTransferStart(enabled: Boolean) {
+        synchronized(queueState) { queueState.setDeferTransferStart(enabled) }
+        persistQueue()
     }
 
     /** FR-86：本次会话累计的瞬时抖动次数（含通道回退成功）。 */
@@ -388,10 +372,13 @@ class TransferManager @Inject constructor(
 
     fun isBulkTransferRunning(): Boolean {
         if (!connFlags.isEnabled(ConnFlags.TRANSFER_THUMB_YIELD)) return false
+        if (_transferState.value is TransferState.Paused) return false
         if (_transferState.value is TransferState.Downloading) return true
         // 队列里还有没开跑的任务：两张之间的空档（Completed / 重试 delay）不算「闲下来了」，
         // 否则缩略图会在每张缝隙里集体涌进来，等于没让路。
-        return _queue.value.any { it.status == TransferTaskStatus.PENDING }
+        return queue.value.any {
+            it.status == TransferTaskStatus.PENDING || it.status == TransferTaskStatus.DOWNLOADING
+        }
     }
 
     /**
@@ -929,19 +916,17 @@ class TransferManager @Inject constructor(
         onProgress: ((Long, Long) -> Unit)? = null,
         targetFile: File? = null
     ): TransferResult {
+        val job = currentCoroutineContext().job
         if (!hasActiveSession()) {
             postMessage("相机未连接，无法下载")
-            _transferState.value = TransferState.Idle
-            resetTransferSpeed()
+            publishDownloadState(job, TransferState.Idle)
             return TransferResult.Failed("相机未连接")
         }
 
-        resetTransferSpeed()
-        _transferState.value = TransferState.Downloading(file, 0L, file.size)
-
         return withContext(Dispatchers.IO) {
             val tempDir = File(context.cacheDir, "n-link_transfer").apply { mkdirs() }
-            val tempFile = targetFile ?: File(tempDir, "tmp_${file.handle}.bin")
+            val tempFile = targetFile ?: file.transferTempFile(tempDir)
+            publishDownloadState(job, TransferState.Downloading(file, tempFile.length(), file.size))
 
             // 主通道尝试
             var result = downloadVia(currentTransport(), file, tempFile, onProgress)
@@ -969,8 +954,7 @@ class TransferManager @Inject constructor(
             }
 
             if (result !is TransferResult.Success) {
-                _transferState.value = TransferState.Idle
-                resetTransferSpeed()
+                publishDownloadState(job, TransferState.Idle)
             }
             result
         }
@@ -1052,11 +1036,11 @@ class TransferManager @Inject constructor(
                 tempFile.delete()
             }
 
+            val downloadJob = currentCoroutineContext().job
             val outcome = downloadToFile(transport, file, tempFile) { received, total ->
                 val resolvedTotal = resolveProgressTotal(file.size, total, received)
                 onProgress?.invoke(received, resolvedTotal)
-                _transferState.value = TransferState.Downloading(file, received, resolvedTotal)
-                updateTransferSpeed(received)
+                publishDownloadState(downloadJob, TransferState.Downloading(file, received, resolvedTotal))
             }
 
             if (!outcome.isComplete) {
@@ -1079,6 +1063,7 @@ class TransferManager @Inject constructor(
                 file.fileName
             }
             val prepared = prepareFileToSave(tempFile, file)
+            val localSize = prepared.length()
             val save = saveFileToMediaStore(prepared, saveName, file.format)
             if (prepared !== tempFile) runCatching { prepared.delete() }  // 压缩副本已进相册，别留在缓存目录里累积
             val savedPath = (save as? SaveOutcome.Saved)?.path
@@ -1092,9 +1077,8 @@ class TransferManager @Inject constructor(
                     thumbSource.delete()
                 }
                 if (thumbJob == null) tempFile.delete()
-                transferRepository.recordTransfer(file.handle, file.fileName, file.size, savedPath)
-                _transferState.value = TransferState.Completed(file)
-                resetTransferSpeed()
+                transferRepository.recordTransfer(file, savedPath, localSize)
+                publishDownloadState(downloadJob, TransferState.Completed(file))
                 recordTransfer("ok")
                 var msg = "已保存: $saveName"
                 eventLogger.event(
@@ -1487,7 +1471,7 @@ class TransferManager @Inject constructor(
      * 添加传输任务到队列
      * PRD 2.1: 传输队列管理 - 多任务排队
      *
-     * S2（入队去重）：去重前移到入队阶段，队列内同 handle 与已传输记录都直接丢掉。
+     * 入队和执行前均核对照片身份及本地副本。
      * 去重查询需要访问数据库，为避免阻塞 UI 线程，内部起协程异步入队；
      * 对外函数签名保持不变（TransferViewModel 直接调用本方法）。
      */
@@ -1502,126 +1486,58 @@ class TransferManager @Inject constructor(
             postMessage("传输服务尚未就绪，请稍后重试")
             return
         }
-        scope.launch { enqueueInternal(files) }
+        val request = synchronized(queueState) { queueState.beginEnqueue() }
+        scope.launch { enqueueInternal(request, files) }
     }
 
-    /**
-     * 入队去重实现（协程内执行），两层过滤：
-     * 1. 队列中已存在同 handle 的任务（PENDING/DOWNLOADING/COMPLETED 都算）→ 丢弃，挡住重复点击；
-     *    FAILED/CANCELLED 的任务原地重置为 PENDING（再点一次下载 = 重试）
-     * 2. transfer_history 中已成功传输的 handle → 丢弃，不发起任何 PTP 传输
-     * 3. 全部被过滤时给出明确提示，不静默返回
-     */
-    private suspend fun enqueueInternal(files: List<CameraFile>) {
-        // 数据库查询放在锁外，避免长时间占锁
-        val transferred = withContext(Dispatchers.IO) {
-            queryTransferredHandles(files.map { it.handle })
+    private suspend fun enqueueInternal(request: Long, files: List<CameraFile>) {
+        val transferred = queryDownloadedKeys(files)
+        val accepted = synchronized(queueState) {
+            queueState.enqueue(request, files, transferred) ?: return
         }
-
-        val accepted = mutableListOf<CameraFile>()
-        queueMutex.withLock {
-            // 新批次（队列里没有还在跑的任务）：先清掉上一批已完成的，「n/m」只算这一批；
-            // 失败的留着，用户还能在队列页看到并重试
-            if (transferQueue.none { it.status == TransferTaskStatus.PENDING || it.status == TransferTaskStatus.DOWNLOADING }) {
-                transferQueue.removeAll { it.status == TransferTaskStatus.COMPLETED }
-            }
-            val byHandle = transferQueue.associateBy { it.file.handle }
-            val knownHandles = byHandle.keys.toMutableSet()
-            val revived = mutableListOf<TransferTask>()
-            for (file in files) {
-                if (file.handle in transferred) continue    // 已传输去重
-                val existing = byHandle[file.handle]
-                if (existing != null && existing.status in RETRYABLE_STATUSES && revived.none { it === existing }) {
-                    revived += existing                     // 失败过的任务：重新排队
-                    accepted += file
-                    continue
-                }
-                if (file.handle in knownHandles) continue   // 队列内去重
-                knownHandles += file.handle                 // 同一批内部也去重
-                accepted += file
-            }
-            revived.forEach { task ->
-                task.status = TransferTaskStatus.PENDING
-                task.failReason = null
-                // 重新排到队尾，和新点的文件一起按点击顺序下载
-                transferQueue.remove(task)
-                transferQueue.add(task)
-            }
-            val revivedHandles = revived.mapTo(HashSet()) { it.file.handle }
-            val fresh = accepted.filter { it.handle !in revivedHandles }
-            if (accepted.isNotEmpty()) {
-                transferQueue.addAll(fresh.map { TransferTask(it, TransferTaskStatus.PENDING) })
-                publishQueue()   // S3: 快照在锁内生成
-            }
-        }
-
-        if (accepted.isEmpty()) {
-            // 全部被过滤：明确提示，不静默返回
-            // （eventLogger 会写日志文件，放在锁外执行）
+        persistQueue()
+        if (accepted == 0) {
             postMessage("所选照片均已在队列中或已下载")
             Timber.tag(TAG).i("Enqueue skipped: ${files.size} files already queued or downloaded")
             eventLogger.event("enqueue_skipped", "requested" to files.size)
             return
         }
 
-        Timber.tag(TAG).i("Enqueued ${accepted.size}/${files.size} files")
-        eventLogger.event(
-            "enqueue",
-            "requested" to files.size,
-            "accepted" to accepted.size
-        )
-        // F5：队列空闲时接受新任务 → 开启新批次计时（通知摘要的耗时口径）
-        if (batchStartedAt == 0L) {
-            batchMutex.withLock {
-                if (batchStartedAt == 0L) batchStartedAt = System.currentTimeMillis()
-            }
-        }
+        Timber.tag(TAG).i("Enqueued $accepted/${files.size} files")
+        eventLogger.event("enqueue", "requested" to files.size, "accepted" to accepted)
         processQueue()
     }
 
-    /** 批量查询这批 handle 中已成功传输过的子集（IN 查询一次搞定，避免 N 次 IO） */
-    private suspend fun queryTransferredHandles(handles: List<Int>): Set<Int> {
-        val dao = historyDaoOrNull()
-        if (dao != null) {
-            runCatching { dao.findTransferredHandlesBatch(handles) }
-                .onSuccess { return it }
-                .onFailure { Timber.tag(TAG).w(it, "Batch transferred query failed") }
+    private suspend fun localCopies(files: List<CameraFile>): Map<String, TransferRecord> =
+        try {
+            transferRepository.localCopies(files)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.tag(TAG).w(e, "Read transfer records failed")
+            emptyMap()
         }
-        // 兑底：DAO 不可用（Hilt 未就绪等）时逐条查询，保证去重逻辑仍然生效
-        return handles.filter {
-            runCatching { transferRepository.isAlreadyTransferred(it) }.getOrDefault(false)
-        }.toSet()
+
+    internal suspend fun queryDownloadedKeys(files: List<CameraFile>): Set<String> =
+        localCopies(files).keys
+
+    /** 仅向这次查询的相机列表投影句柄。同一批有同号异片时，排除有歧义的结果。 */
+    suspend fun queryDownloadedHandles(files: List<CameraFile>): Set<Int> {
+        val keys = queryDownloadedKeys(files)
+        return files.downloadedHandlesFor(keys)
     }
 
-    /**
-     * 对外批量查询：这批相机 handle 里哪些已成功下载（F2「已下载」角标与未下载筛选的数据源）。
-     * 与入队去重共用同一查询路径，口径完全一致。
-     */
-    suspend fun queryDownloadedHandles(handles: List<Int>): Set<Int> =
-        queryTransferredHandles(handles)
-
-    /**
-     * 按 handle 精确订阅某文件的下载进度。
-     *
-     * 预览页需求：退出预览再进入，仍显示该文件的实时下载进度。
-     * 数据来源（只读，不改动队列调度/去重/重试逻辑）：
-     * - 队列内部状态（[queue] 快照 + 当前传输态 [transferState]）→ 排队中 / 下载中(含进度) / 已完成 / 失败
-     * - 已完成记录（Room transfer_history）→ 已落盘的本地路径
-     */
-    fun observeDownloadProgress(handle: Int): Flow<DownloadProgress> {
-        return combine(queue, transferState) { q, ts -> deriveProgressPhase(handle, q, ts) }
+    fun observeDownloadProgress(file: CameraFile): Flow<DownloadProgress> {
+        return combine(queue, transferState) { q, ts -> deriveProgressPhase(file, q, ts) }
             .distinctUntilChanged()
             .flatMapLatest { phase ->
                 when (phase) {
                     is ProgressPhase.Downloading ->
                         flowOf(DownloadProgress.Downloading(phase.received, phase.total))
                     ProgressPhase.Queued -> flowOf(DownloadProgress.Queued)
-                    ProgressPhase.Failed -> flowOf(DownloadProgress.Failed(""))
-                    ProgressPhase.Done -> flow {
-                        emit(DownloadProgress.Completed(completedLocalPath(handle).orEmpty()))
-                    }
-                    ProgressPhase.Absent -> flow {
-                        val path = completedLocalPath(handle)
+                    is ProgressPhase.Failed -> flowOf(DownloadProgress.Failed(phase.reason))
+                    ProgressPhase.Done, ProgressPhase.Absent -> flow {
+                        val path = completedLocalPath(file)
                         emit(if (path != null) DownloadProgress.Completed(path) else DownloadProgress.NotQueued)
                     }
                 }
@@ -1629,41 +1545,35 @@ class TransferManager @Inject constructor(
     }
 
     /**
-     * 纯函数：把队列快照 + 全局传输态归约成单个 handle 的进度阶段。
+     * 把队列快照与全局传输态归约成一张照片的进度阶段。
      * 不含 DB 查询，避免每次进度 tick 都打库；DB 查询放到 [observeDownloadProgress] 的 flatMapLatest 里，
      * 仅在进入 Done/Absent 阶段时才查一次（完成/未下载态稳定，distinctUntilChanged 会折叠后续 tick）。
      */
     private fun deriveProgressPhase(
-        handle: Int,
+        file: CameraFile,
         q: List<TransferTask>,
         ts: TransferState
     ): ProgressPhase {
-        if (ts is TransferState.Downloading && ts.file.handle == handle) {
+        val task = q.firstOrNull { it.file.transferKey == file.transferKey }
+        if (task?.status == TransferTaskStatus.FAILED) {
+            return ProgressPhase.Failed(task.failReason.orEmpty())
+        }
+        if (ts is TransferState.Downloading && ts.file.transferKey == file.transferKey) {
             return ProgressPhase.Downloading(ts.received, ts.total)
         }
-        if (ts is TransferState.Completed && ts.file.handle == handle) {
+        if (ts is TransferState.Completed && ts.file.transferKey == file.transferKey) {
             return ProgressPhase.Done
         }
-        return when (val status = q.firstOrNull { it.file.handle == handle }?.status) {
+        return when (task?.status) {
             TransferTaskStatus.PENDING -> ProgressPhase.Queued
             TransferTaskStatus.DOWNLOADING -> ProgressPhase.Queued
-            TransferTaskStatus.FAILED -> ProgressPhase.Failed
             TransferTaskStatus.COMPLETED -> ProgressPhase.Done
             else -> ProgressPhase.Absent
         }
     }
 
-    /** 只读查询该 handle 已完成记录的本地路径（优先 DAO，Hilt 未就绪时兑底逐条比对） */
-    suspend fun completedLocalPath(handle: Int): String? {
-        val record = historyDaoOrNull()?.let { dao ->
-            runCatching { dao.getByHandle(handle) }
-                .onFailure { Timber.tag(TAG).w(it, "getByHandle failed handle=$handle") }
-                .getOrNull()
-        } ?: runCatching { transferRepository.getCompletedRecords() }
-            .getOrDefault(emptyList())
-            .firstOrNull { it.fileHandle == handle }
-        return record?.takeIf { it.status == "completed" }?.localPath
-    }
+    suspend fun completedLocalPath(file: CameraFile): String? =
+        localCopies(listOf(file))[file.transferKey]?.localPath
 
     /**
      * 全部已完成的传输记录（v1.3.0 「本地删除 → 状态恢复未下载」自愈用）。
@@ -1674,10 +1584,10 @@ class TransferManager @Inject constructor(
             .onFailure { Timber.tag(TAG).w(it, "Read transfer records failed") }
             .getOrDefault(emptyList())
 
-    /** 回收传输记录：本地文件被删除后调用，使「已下载」状态立即恢复为未下载 */
-    suspend fun forgetDownloads(handles: List<Int>) {
-        if (handles.isEmpty()) return
-        runCatching { transferRepository.removeTransfers(handles) }
+    /** 本地删除按行 id 回收，保留同一文件句柄对应的其他历史。 */
+    suspend fun forgetDownloadRecords(recordIds: List<Long>) {
+        if (recordIds.isEmpty()) return
+        runCatching { transferRepository.removeTransferRecords(recordIds) }
             .onFailure { Timber.tag(TAG).w(it, "Forget downloads failed") }
     }
 
@@ -1689,232 +1599,142 @@ class TransferManager @Inject constructor(
     suspend fun reconcileTransferHistory(isStillLocal: (String) -> Boolean): Set<Int> {
         val before = runCatching { transferRepository.getCompletedRecords() }
             .getOrDefault(emptyList())
-        val stale = before.filterNot { isStillLocal(it.localPath) }.map { it.fileHandle }
-        if (stale.isEmpty()) return emptySet()
-        forgetDownloads(stale)
-        Timber.tag(TAG).i("Reconciled ${stale.size} stale transfers (local file gone)")
-        return stale.toSet()
+        val stale = before.filterNot { isStillLocal(it.localPath) }
+        forgetDownloadRecords(stale.map { it.id })
+        return stale.mapTo(mutableSetOf()) { it.fileHandle }
     }
 
-    /**
-     * 懒取 TransferHistoryDao：本类由 AppModule 手动构造，无法追加构造器参数，
-     * 因此通过 Hilt EntryPoint 按类型取用（见 NLinkDatabaseEntryPoint）。
-     */
-    private fun historyDaoOrNull(): TransferHistoryDao? {
-        historyDao?.let { return it }
-        val dao = runCatching {
-            EntryPointAccessors.fromApplication(
-                context.applicationContext,
-                NLinkDatabaseEntryPoint::class.java
-            ).transferHistoryDao()
-        }.onFailure { Timber.tag(TAG).w(it, "TransferHistoryDao not available") }.getOrNull()
-        historyDao = dao
-        return dao
-    }
-
-    /**
-     * 暂停传输
-     * S3: 队列状态统一在锁内修改
-     */
+    /** 立即暂停保留断点。作业退出前仍占用当前项，快速恢复也不会并发写同一文件。 */
     fun pause() {
-        val scope = this.scope
-        if (scope == null) {
-            // start() 之前不存在并发协程，直接置位即可
-            isPaused = true
-            _transferState.value = TransferState.Paused
+        synchronized(queueState) {
+            queueState.pause()
+            if (queueState.current != null) currentJob?.cancel()
             resetTransferSpeed()
-            return
         }
-        scope.launch {
-            queueMutex.withLock {
-                isPaused = true
-                currentJob?.cancel()
-                currentJob = null
-                _transferState.value = TransferState.Paused
-                resetTransferSpeed()
-            }
-        }
+        persistQueue()
     }
 
-    /**
-     * 恢复传输
-     */
     fun resume() {
-        val scope = this.scope
-        if (scope == null) {
-            isPaused = false
-            return
-        }
-        scope.launch {
-            queueMutex.withLock { isPaused = false }
+        synchronized(queueState) { queueState.resume() }
+        persistQueue()
+        processQueue()
+    }
+
+    fun cancelAll() {
+        val cleanup = synchronized(queueState) {
+            val previous = currentJob
+            val downloading = queueState.current != null
+            queueState.cancelAll()
+            if (downloading) previous?.cancel()
+            resetTransferSpeed()
+            resetBatch()
+            // 清理完成前占住调度位置，避免旧下载或清理操作碰到新批次的同名断点。
+            scope?.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+                previous?.join()
+                File(context.cacheDir, "n-link_transfer").listFiles()?.forEach { it.delete() }
+            }.also { currentJob = it }
+        } ?: return
+        queueStore.clear()
+        cleanup.invokeOnCompletion {
+            synchronized(queueState) {
+                if (currentJob !== cleanup) return@invokeOnCompletion
+                currentJob = null
+            }
             processQueue()
         }
-    }
-
-    /**
-     * 取消所有传输
-     */
-    fun cancelAll() {
-        val scope = this.scope
-        if (scope == null) {
-            transferQueue.clear()
-            currentTask = null
-            _queue.value = emptyList()
-            _transferState.value = TransferState.Idle
-            return
-        }
-        scope.launch {
-            queueMutex.withLock {
-                isPaused = false
-                currentJob?.cancel()
-                currentJob = null
-                transferQueue.clear()
-                currentTask = null
-                _queue.value = emptyList()
-                _transferState.value = TransferState.Idle
-                resetTransferSpeed()
-            }
-            // 临时文件清理是文件 IO，放在锁外执行
-            File(context.cacheDir, "n-link_transfer").listFiles()?.forEach { it.delete() }
-        }
+        cleanup.start()
     }
 
     /** 重试队列里所有失败 / 已取消的任务。 */
     fun retryFailed() {
         val scope = this.scope ?: return
-        scope.launch {
-            val n = queueMutex.withLock {
-                val failed = transferQueue.filter { it.status in RETRYABLE_STATUSES }
-                failed.forEach {
-                    it.status = TransferTaskStatus.PENDING
-                    it.failReason = null
-                }
-                if (failed.isNotEmpty()) publishQueue()
-                failed.size
-            }
-            if (n == 0) return@launch
-            eventLogger.event("queue_retry_failed", "count" to n)
-            if (batchStartedAt == 0L) {
-                batchMutex.withLock { if (batchStartedAt == 0L) batchStartedAt = System.currentTimeMillis() }
-            }
-            processQueue()
-        }
+        val count = synchronized(queueState) { queueState.retryFailed() }
+        if (count == 0) return
+        persistQueue()
+        scope.launch { eventLogger.event("queue_retry_failed", "count" to count) }
+        processQueue()
     }
 
     /** 清除已结束的任务（已完成 / 失败 / 已取消），不影响正在下载和排队中的。 */
     fun clearFinished() {
-        val scope = this.scope
-        if (scope == null) {
-            transferQueue.removeAll { it.status in FINISHED_STATUSES }
-            publishQueue()
-            return
-        }
-        scope.launch {
-            val removed = queueMutex.withLock {
-                val done = transferQueue.filter { it.status in FINISHED_STATUSES }
-                transferQueue.removeAll(done)
-                publishQueue()
-                done
-            }
+        val removed = synchronized(queueState) { queueState.clearFinished() }
+        if (removed.isEmpty()) return
+        persistQueue()
+        scope?.launch(Dispatchers.IO) {
             removed.forEach { it.tempFile?.delete() }
-            if (removed.isNotEmpty()) eventLogger.event("queue_clear_finished", "count" to removed.size)
+            eventLogger.event("queue_clear_finished", "count" to removed.size)
         }
     }
 
-    /** 从队列里移除单个还没开始的任务（排队中 / 失败 / 已取消）；正在下载的用暂停或全部取消。 */
+    /** 从队列里移除单个还没开始的任务（排队中 / 失败 / 已取消）。 */
     fun removeTask(handle: Int) {
-        val scope = this.scope ?: return
-        scope.launch {
-            val removed = queueMutex.withLock {
-                val task = transferQueue.firstOrNull {
-                    it.file.handle == handle && it.status != TransferTaskStatus.DOWNLOADING
-                } ?: return@withLock null
-                transferQueue.remove(task)
-                publishQueue()
-                if (transferQueue.none { it.status == TransferTaskStatus.PENDING || it.status == TransferTaskStatus.DOWNLOADING }) {
-                    _transferState.value = TransferState.Idle
-                }
-                task
-            }
-            removed?.tempFile?.delete()
-        }
+        val file = queue.value.singleOrNull { it.file.handle == handle }?.file ?: return
+        removeTask(file)
     }
 
-    /**
-     * 取出下一个待下载任务并启动下载协程。
-     *
-     * S3: 取任务与写状态全在 queueMutex 内完成；下载协程在锁外启动
-     * （临界区内绝不执行下载/IO，否则会长时间占锁，且 Main.immediate 下可能重入死锁）。
-     */
-    private suspend fun processQueue() {
-        // 临时目录与队列状态无关，放在锁外准备
-        val tempDir = File(context.cacheDir, "n-link_transfer").apply { mkdirs() }
-
-        val nextTask = queueMutex.withLock {
-            if (isPaused || currentJob?.isActive == true) return
-
-            val task = transferQueue.firstOrNull { it.status == TransferTaskStatus.PENDING }
-            if (task == null) {
-                if (transferQueue.isEmpty()) _transferState.value = TransferState.Idle
-                return
-            }
-
-            currentTask = task
-            task.status = TransferTaskStatus.DOWNLOADING
-            val tempFile = File(tempDir, "tmp_${task.file.handle}.bin")
-            task.tempFile = tempFile
-            publishQueue()
-            resetTransferSpeed()
-            _transferState.value = TransferState.Downloading(
-                task.file,
-                tempFile.length(),
-                task.file.size
-            )
+    fun removeTask(file: CameraFile) {
+        val removed = synchronized(queueState) {
+            val task = queueState.remove(file) ?: return
+            if (queueState.current == null && !queueState.hasPending) resetBatch()
             task
         }
+        persistQueue()
+        scope?.launch(Dispatchers.IO) { removed.tempFile?.delete() }
+    }
 
-        // 先建 LAZY 任务，等到锁外再 start：避免协程体在持锁路径上同步执行造成重入
-        val job = scope?.launch(start = CoroutineStart.LAZY) {
+    private fun persistQueue() {
+        synchronized(queuePersistenceLock) {
+            val snapshot = synchronized(queueState) { queueState.queue.value }
+            queueStore.write(snapshot)
+        }
+    }
+
+    private fun processQueue() {
+        scope?.launch(Dispatchers.IO) {
+            val job = coroutineContext.job
+            val tempDir = File(context.cacheDir, "n-link_transfer")
+            // 在已进入的协程内一次性领取任务并登记作业，取消也必经 finally 收尾。
+            val task = synchronized(queueState) {
+                if (currentJob != null) return@launch
+                currentJob = job
+                val next = queueState.startNext(tempDir)
+                if (next == null) {
+                    currentJob = null
+                    return@launch
+                }
+                if (batchStartedAt == 0L) batchStartedAt = System.currentTimeMillis()
+                resetTransferSpeed()
+                next
+            }
+            persistQueue()
+            var result: TransferResult? = TransferResult.Cancelled
             try {
-                runTask(nextTask)
+                val offset = task.tempFile?.length() ?: 0L
+                synchronized(queueState) {
+                    ensureActive()
+                    _transferState.value = TransferState.Downloading(task.file, offset, task.file.size)
+                }
+                result = runTask(task)
             } catch (e: CancellationException) {
-                // 暂停/取消可能打断下载之外的等待点（失败重试的 delay）：
-                // 兜底退回 PENDING 并收尾，否则任务会永久卡在 DOWNLOADING
-                Timber.tag(TAG).i("Task interrupted: ${nextTask.file.fileName}")
-                nextTask.status = TransferTaskStatus.PENDING
-                finishTask(nextTask, skipped = false)
                 throw e
+            } catch (e: Exception) {
+                result = TransferResult.Failed(e.message ?: "未知错误")
+            } finally {
+                finishTask(task, result)
             }
         }
-        if (job == null) {
-            // 传输服务已停止：任务退回 PENDING，等 start() 后重新调度，避免任务永久卡住
-            queueMutex.withLock {
-                nextTask.status = TransferTaskStatus.PENDING
-                if (currentTask === nextTask) currentTask = null
-                publishQueue()
-            }
-            Timber.tag(TAG).w("scope unavailable, task stays PENDING: ${nextTask.file.fileName}")
-            return
-        }
-        queueMutex.withLock { currentJob = job }
-        job.start()
     }
 
     /**
      * 单个任务的执行体：二次去重 → 下载（失败重试 1 次）→ 状态回退 → 调度下一个。
      */
-    private suspend fun runTask(task: TransferTask) {
-        // S5: 真正的去重已前移到入队阶段（enqueueInternal），这里只作二次保险 ——
-        // 覆盖「入队后到执行前该 handle 又被自动下载完成」这类时序竞态。
-        val alreadyDone = runCatching {
-            withContext(Dispatchers.IO) {
-                transferRepository.isAlreadyTransferred(task.file.handle)
-            }
-        }.getOrDefault(false)
+    private suspend fun runTask(task: TransferTask): TransferResult? {
+        // 入队后可能已从别处下载，也可能删除了手机上的副本。
+        val alreadyDone = completedLocalPath(task.file) != null
+        currentCoroutineContext().ensureActive()
         if (alreadyDone) {
             Timber.tag(TAG).i("Skip already downloaded: ${task.file.fileName}")
-            finishTask(task, skipped = true)
-            return
+            return null
         }
 
         // S1（核心修复）：只有在第一次「失败」时才重试第二次，成功绝不重试。
@@ -1940,98 +1760,57 @@ class TransferManager @Inject constructor(
             result = downloadOnce(task)
         }
 
-        // S5: 状态回退 —— 取消（暂停/停止）的任务退回 PENDING，恢复后可继续，不会被永久卡住
-        task.status = when (result) {
-            is TransferResult.Success -> TransferTaskStatus.COMPLETED
-            is TransferResult.Failed -> TransferTaskStatus.FAILED
-            is TransferResult.Cancelled -> TransferTaskStatus.PENDING
-        }
-        when (result) {
-            is TransferResult.Failed -> {
-                // 全链路优化: 失败原因上抛给用户，不静默
-                task.failReason = result.reason
-                postMessage("下载失败: ${task.file.fileName}（${result.reason}）")
-                task.tempFile?.delete()
-                task.tempFile = null
-                batchMutex.withLock { batchFailed++ }
-            }
-            is TransferResult.Cancelled -> {
-                // 保留临时文件，恢复传输时可从断点继续
-                Timber.tag(TAG).i("Task cancelled, back to PENDING: ${task.file.fileName}")
-            }
-            is TransferResult.Success -> {
-                // F5：登记本批次的成功条目（队列排空时聚合发一条完成通知）
-                batchMutex.withLock {
-                    batchFiles.add(BatchEntry(task.file.fileName, result.path, task.file.size))
-                }
-            }
-        }
-        finishTask(task, skipped = false)
+        return result
     }
 
-    /** 单次下载尝试；取消与异常统一收敛成 TransferResult，便于上层判断是否重试。 */
+    /** downloadPhoto 已负责发布进度与速率，避免同一个分块被重复计入。 */
     private suspend fun downloadOnce(task: TransferTask): TransferResult = try {
-        downloadPhoto(
-            file = task.file,
-            onProgress = { received, total ->
-                val resolvedTotal = resolveProgressTotal(task.file.size, total, received)
-                _transferState.value = TransferState.Downloading(
-                    task.file,
-                    received,
-                    resolvedTotal
-                )
-                updateTransferSpeed(received)
-            },
-            targetFile = task.tempFile
-        )
+        downloadPhoto(file = task.file, targetFile = task.tempFile)
     } catch (e: CancellationException) {
-        TransferResult.Cancelled
+        throw e
     } catch (e: Exception) {
         TransferResult.Failed(e.message ?: "未知错误")
     }
 
-    /**
-     * 任务收尾：在锁内更新快照、释放 currentTask/currentJob，然后在锁外调度下一个任务。
-     * S3: 递归自调用改为 scope.launch，避免在持锁路径上重入死锁。
-     */
-    private suspend fun finishTask(task: TransferTask, skipped: Boolean) {
-        // NonCancellable：任务协程已被取消（暂停/停止）时收尾逻辑仍必须跑完，
-        // 否则 currentJob 不释放、任务卡在 DOWNLOADING，队列再也无法推进。
-        var drained = false
-        withContext(NonCancellable) {
-            queueMutex.withLock {
-                if (skipped) {
-                    task.status = TransferTaskStatus.COMPLETED
-                    postMessage("${task.file.fileName} 已下载过，自动跳过")
-                }
-                publishQueue()
-                if (currentTask === task) currentTask = null
-                currentJob = null
-                if (transferQueue.none { it.status == TransferTaskStatus.PENDING }) {
-                    _transferState.value = TransferState.Idle
-                    resetTransferSpeed()
-                    drained = true
-                }
+    /** 任务结束与是否放行下一项在同一个临界区决定，取消时也可同步收尾。 */
+    private fun finishTask(task: TransferTask, result: TransferResult?) {
+        if (result is TransferResult.Failed) task.tempFile?.delete()
+        val batch = synchronized(queueState) {
+            if (queueState.current !== task) return
+            when (result) {
+                is TransferResult.Failed -> batchFailed++
+                is TransferResult.Success ->
+                    batchFiles.add(BatchEntry(task.file.fileName, result.path, task.file.size))
+                else -> Unit
+            }
+            currentJob = null
+            queueState.finish(task, result)
+            if (queueState.isPaused || !queueState.hasPending) resetTransferSpeed()
+            if (queueState.hasPending) null else {
+                val snapshot = Triple(batchFiles.toList(), batchStartedAt, batchFailed)
+                resetBatch()
+                snapshot
             }
         }
-        // F5：队列排空时聚合发一条完成通知（通知本身有 IO，放锁外）
-        if (drained) notifyBatchCompleted()
-        scope?.launch { processQueue() }   // 处理下一个
+        persistQueue()
+        when (result) {
+            null -> postMessage("${task.file.fileName} 已下载过，自动跳过")
+            is TransferResult.Failed -> postMessage("下载失败: ${task.file.fileName}（${result.reason}）")
+            else -> Unit
+        }
+        if (batch != null) notifyBatchCompleted(batch) else processQueue()
+    }
+
+    private fun resetBatch() {
+        batchFiles.clear()
+        batchStartedAt = 0L
+        batchFailed = 0
     }
 
     /** F5：批量完成通知（单张：查看/分享；多张：摘要 + 查看全部） */
-    private fun notifyBatchCompleted() {
+    private fun notifyBatchCompleted(snapshot: Triple<List<BatchEntry>, Long, Int>) {
         val scope = this.scope ?: return
         scope.launch {
-            val snapshot = batchMutex.withLock {
-                val files = batchFiles.toList()
-                batchFiles.clear()
-                val startedAt = batchStartedAt
-                batchStartedAt = 0L
-                val failed = batchFailed
-                batchFailed = 0
-                Triple(files, startedAt, failed)
-            }
             val (files, startedAt, failed) = snapshot
             if (files.isEmpty()) return@launch
 
@@ -2341,11 +2120,39 @@ data class CameraFile(
      * 此时"已筛选"等价于"已保护"——这一点在筛选文档与 UI 文案里都写明了，不含糊。
      */
     val rating: Int? = null,
-)
+) {
+    // storageId 是当前 PTP 来源，文件名、大小、拍摄时间用于区分同一来源的对象。
+    // 缺少拍摄时间时保留句柄作为最后一项，避免只凭句柄判断旧记录。
+    val transferKey: String = run {
+        val completeIdentity = storageId != 0 && storageId != -1 && size > 0 && fileName.isNotBlank()
+        val timeOrHandle = captureTimeMillis?.takeIf { it > 0 }?.toString() ?: "h$handle"
+        if (completeIdentity) "$storageId:$size:$timeOrHandle:$fileName"
+        else "$storageId:incomplete:$handle:$timeOrHandle:$fileName"
+    }
 
-/**
- * 相机文件格式分类。传输页只展示照片（JPEG/RAW），视频与其他文件不进列表。
- */
+    internal val historyKey: String?
+        get() = transferKey.takeIf { storageId != 0 && storageId != -1 && size > 0 && fileName.isNotBlank() }
+
+    internal fun transferTempFile(dir: File): File {
+        // 没有完整信息时只在当前任务内复用断点，绝不认领旧的 tmp_<handle>.bin。
+        val key = historyKey ?: java.util.UUID.randomUUID().toString()
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(key.toByteArray())
+        val id = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(digest)
+        return File(dir, "tmp_$id.bin")
+    }
+}
+
+internal fun List<CameraFile>.downloadedHandlesFor(keys: Set<String>): Set<Int> {
+    if (keys.isEmpty()) return emptySet()
+    val saved = mutableSetOf<Int>()
+    val missing = mutableSetOf<Int>()
+    for (file in this) {
+        if (file.transferKey in keys) saved.add(file.handle) else missing.add(file.handle)
+    }
+    return saved - missing
+}
+
+/** 相机文件格式分类。 */
 enum class CameraFileFormat {
     JPEG,
     RAW,
@@ -2409,7 +2216,7 @@ sealed class TransferResult {
 }
 
 /**
- * 单个文件的下载进度（预览页按 handle 订阅，对应 [TransferManager.observeDownloadProgress]）。
+ * 单个文件的下载进度（按照片身份订阅，对应 [TransferManager.observeDownloadProgress]）。
  */
 sealed class DownloadProgress {
     /** 不在队列中，也未下载过 → 显示「下载」按钮态 */
@@ -2428,7 +2235,7 @@ sealed class DownloadProgress {
 private sealed class ProgressPhase {
     data class Downloading(val received: Long, val total: Long) : ProgressPhase()
     data object Queued : ProgressPhase()
-    data object Failed : ProgressPhase()
+    data class Failed(val reason: String) : ProgressPhase()
     data object Done : ProgressPhase()
     data object Absent : ProgressPhase()
 }

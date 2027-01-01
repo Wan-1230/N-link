@@ -95,7 +95,8 @@ struct FileSaver: Sendable {
             try FileManager.default.removeItem(at: destination)
         }
         try FileManager.default.copyItem(at: temp, to: destination)
-        return "文件 · \(destination.lastPathComponent)"
+        // 传输状态同时作为离线分享的本地来源，必须保留可直接打开的绝对路径。
+        return destination.path
     }
 
     /// 重名时追加 `-2`、`-3`……而不是覆盖。相机卡上的 DSC_0001.NEF 在不同存储卡间会重名。

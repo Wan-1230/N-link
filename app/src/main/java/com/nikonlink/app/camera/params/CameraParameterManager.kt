@@ -1416,7 +1416,7 @@ class CameraParameterManager @Inject constructor(
      * 可远程切换的拍摄模式（0x500E 值 → 短标签）—— **机身实际支持的兜底全集**。
      *
      * 真正的可选列表应来自机身 0x500E 描述符的枚举表（见 [readExposureProgramChoices]），
-     * 这里只在「读不到描述符」时兜底。取值与 PTP 规范及参考实现一致：
+     * 这里只在「读不到描述符」时兜底。取值与 PTP 规范及基准实现一致：
      * 1=M / 2=P / 3=A / 4=S / 0x8010=Auto。
      * 机身不支持远程切换时 SetDevicePropValue 会返回错误，UI 以回读值提示实际模式。
      */

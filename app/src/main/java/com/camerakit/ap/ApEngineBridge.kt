@@ -11,7 +11,7 @@ import java.io.OutputStream
  * AP 引擎桥：把 [ApPtpClient]（开源 PTP/IP 客户端实现）适配成本项目的
  * [CameraSession] 契约，并暴露监看/遥控/参数命令面。
  *
- * 目的：AP 路径**整体替换**为参考实现的引擎，同时让下游（相册 / 监看 / 参数 /
+ * 目的：AP 路径**整体替换**为基准实现的引擎，同时让下游（相册 / 监看 / 参数 /
  * 遥控）几乎零改动——它们继续调 [CameraSession] 与这里的方法。
  * STA / USB 仍走各自的旧栈，不受影响。
  */
@@ -129,7 +129,7 @@ class ApEngineBridge(val client: ApPtpClient, private val log: (String) -> Unit 
 
     // ---------------- 命令面（监看 / 遥控 / 参数） ----------------
 
-    /** 相册分页（参考实现的 AlbumIndex 归并分页）。 */
+    /** 相册分页（基准实现的 AlbumIndex 归并分页）。 */
     suspend fun browsePage(offset: Int, refresh: Boolean = false, query: AlbumQuery = AlbumQuery()) =
         client.browsePage(offset, refresh, query)
 

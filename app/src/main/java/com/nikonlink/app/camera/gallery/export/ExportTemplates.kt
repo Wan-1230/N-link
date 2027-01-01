@@ -7,7 +7,7 @@ package com.nikonlink.app.camera.gallery.export
  * 所有尺寸用「相对短边的比例」表达，保证横/竖/方三种构图观感一致；
  * 渲染时由 [FrameLayoutMath.templateSpec] 换算成输出像素。
  *
- * **全部模板为本项目自产**（名字/配色/几何均为自定），不内置任何第三方素材或商标。
+ * 模板与品牌标志分开保存。同一模板可按每张照片的 EXIF 适配不同品牌。
  */
 data class FrameTemplate(
     val id: String,
@@ -32,9 +32,27 @@ data class FrameTemplate(
     /** 文字区背景色（0 = 用默认 dark/light 配色） */
     val bandColor: Int? = null,
     /** 外底背景色（0 = 用默认） */
-    val matColor: Int? = null
+    val matColor: Int? = null,
+    /** 由模板渲染器实现的版式族效果。 */
+    val renderMode: RenderMode = RenderMode.STANDARD,
+    /** 版式族的强调色。 */
+    val accentColor: Int = 0xFFFFC400.toInt(),
+    /** 版式族的辅助色。 */
+    val secondaryColor: Int = 0xFF202020.toInt()
 ) {
     enum class TextAlign { LEFT, CENTER, RIGHT }
+
+    enum class RenderMode {
+        STANDARD,
+        BLURRED_BACKDROP,
+        GRADIENT_MAT,
+        DUAL_WATERMARK,
+        LEICA_MARK,
+        CORNER_METADATA,
+        MOVIE_SUBTITLE,
+        TICKET_CARD,
+        GLASS_MAT
+    }
 }
 
 /** 自定义水印（FR-61）：文字或图片，九宫格定位 + 透明度。 */
@@ -72,6 +90,24 @@ object ExportTemplates {
     private const val OAK = 0xFF5A4632.toInt()
 
     val ALL: List<FrameTemplate> = listOf(
+        // 边框资源样本中对应「背景模糊」族的自有复刻版式
+        FrameTemplate(
+            id = "background_blur", displayName = "背景模糊", family = "背景模糊",
+            outerInset = 0.06f, captionBand = 0.08f, dark = true,
+            align = FrameTemplate.TextAlign.LEFT, bandColor = 0xCC111111.toInt(),
+            matColor = 0xFF111111.toInt(), renderMode = FrameTemplate.RenderMode.BLURRED_BACKDROP
+        ),
+        FrameTemplate(
+            id = "background_blur_date", displayName = "简约日期", family = "背景模糊",
+            outerInset = 0.055f, captionBand = 0.07f, dark = true,
+            align = FrameTemplate.TextAlign.CENTER, bandColor = 0xCC111111.toInt(),
+            matColor = 0xFF111111.toInt(), renderMode = FrameTemplate.RenderMode.BLURRED_BACKDROP
+        ),
+        FrameTemplate(
+            id = "template_blur_border", displayName = "模糊边框", family = "背景模糊",
+            outerInset = 0.045f, captionBand = 0f, dark = false,
+            matColor = 0xFFF5F3ED.toInt(), renderMode = FrameTemplate.RenderMode.BLURRED_BACKDROP
+        ),
         // ── 留白类 ──
         FrameTemplate(
             id = "pure_white", displayName = "纯白留白", family = "留白",
@@ -136,6 +172,85 @@ object ExportTemplates {
             outerInset = 0.04f, captionBand = 0f, dark = false,
             hairline = true, matColor = 0xFFFAFAFA.toInt()
         ),
+        FrameTemplate(
+            id = "pure_white_border", displayName = "纯白边框", family = "白边边框",
+            outerInset = 0.06f, captionBand = 0f, dark = false, matColor = 0xFFFFFFFF.toInt()
+        ),
+        FrameTemplate(
+            id = "white_border_params", displayName = "纯参数", family = "白边边框",
+            outerInset = 0.055f, captionBand = 0.075f, dark = false,
+            align = FrameTemplate.TextAlign.CENTER, divider = true, matColor = 0xFFFFFFFF.toInt()
+        ),
+        // ── 水印与徕卡式参数 ──
+        FrameTemplate(
+            id = "watermark_border", displayName = "经典双行", family = "水印边框",
+            outerInset = 0.045f, captionBand = 0.085f, dark = true,
+            align = FrameTemplate.TextAlign.LEFT, bandColor = 0xFF161616.toInt(),
+            matColor = 0xFF161616.toInt(), renderMode = FrameTemplate.RenderMode.DUAL_WATERMARK
+        ),
+        FrameTemplate(
+            id = "watermark_side", displayName = "双侧水印", family = "水印边框",
+            outerInset = 0.045f, captionBand = 0.06f, dark = true,
+            align = FrameTemplate.TextAlign.CENTER, bandColor = 0xFF161616.toInt(),
+            matColor = 0xFF161616.toInt(), renderMode = FrameTemplate.RenderMode.DUAL_WATERMARK
+        ),
+        FrameTemplate(
+            id = "leica_style", displayName = "极简红标", family = "水印边框",
+            outerInset = 0.04f, captionBand = 0.075f, dark = true,
+            align = FrameTemplate.TextAlign.LEFT, bandColor = 0xFF111111.toInt(),
+            matColor = 0xFF111111.toInt(), renderMode = FrameTemplate.RenderMode.LEICA_MARK,
+            accentColor = 0xFFE53935.toInt()
+        ),
+        // ── 影像与卡片 ──
+        FrameTemplate(
+            id = "imaging_gradient", displayName = "取色渐变", family = "影像边框",
+            outerInset = 0.065f, extraTop = 0.01f, captionBand = 0.085f, dark = true,
+            align = FrameTemplate.TextAlign.LEFT, renderMode = FrameTemplate.RenderMode.GRADIENT_MAT,
+            accentColor = 0xFFE6B566.toInt(), secondaryColor = 0xFF284B63.toInt()
+        ),
+        FrameTemplate(
+            id = "imaging_rounded", displayName = "居中影像", family = "影像边框",
+            outerInset = 0.09f, captionBand = 0.07f, dark = false,
+            align = FrameTemplate.TextAlign.CENTER, cornerRadius = 0.035f,
+            matColor = 0xFFF3F0EA.toInt(), renderMode = FrameTemplate.RenderMode.GLASS_MAT
+        ),
+        FrameTemplate(
+            id = "card_border", displayName = "经典卡片", family = "卡片边框",
+            outerInset = 0.06f, extraTop = 0.012f, captionBand = 0.09f, dark = false,
+            align = FrameTemplate.TextAlign.LEFT, cornerRadius = 0.025f,
+            matColor = 0xFFF4F1EA.toInt(), renderMode = FrameTemplate.RenderMode.GLASS_MAT
+        ),
+        FrameTemplate(
+            id = "card_params", displayName = "卡片参数", family = "卡片边框",
+            outerInset = 0.045f, captionBand = 0.095f, dark = true,
+            align = FrameTemplate.TextAlign.LEFT, cornerRadius = 0.018f,
+            matColor = 0xFF17191C.toInt(), renderMode = FrameTemplate.RenderMode.GLASS_MAT
+        ),
+        // ── 简约角标、票根和电影字幕 ──
+        FrameTemplate(
+            id = "simple_border_top_left", displayName = "左上参数", family = "简约边框",
+            outerInset = 0.035f, captionBand = 0f, dark = true,
+            matColor = 0xFF101010.toInt(), renderMode = FrameTemplate.RenderMode.CORNER_METADATA,
+            align = FrameTemplate.TextAlign.LEFT
+        ),
+        FrameTemplate(
+            id = "template_travel_ticket", displayName = "车票样式", family = "旅行票根",
+            outerInset = 0.05f, captionBand = 0.105f, dark = false,
+            align = FrameTemplate.TextAlign.LEFT, divider = true, matColor = 0xFFF1E4C8.toInt(),
+            renderMode = FrameTemplate.RenderMode.TICKET_CARD, accentColor = 0xFF8E5B35.toInt()
+        ),
+        FrameTemplate(
+            id = "movie_subtitle", displayName = "电影字幕", family = "电影字幕",
+            outerInset = 0.025f, extraTop = 0.09f, captionBand = 0.14f, dark = true,
+            align = FrameTemplate.TextAlign.CENTER, matColor = 0xFF080808.toInt(),
+            renderMode = FrameTemplate.RenderMode.MOVIE_SUBTITLE
+        ),
+        FrameTemplate(
+            id = "wide_screen", displayName = "宽荧幕", family = "电影字幕",
+            outerInset = 0.018f, extraTop = 0.12f, captionBand = 0.12f, dark = true,
+            align = FrameTemplate.TextAlign.CENTER, matColor = 0xFF050505.toInt(),
+            renderMode = FrameTemplate.RenderMode.MOVIE_SUBTITLE
+        ),
         // ── 金属卡 ──
         FrameTemplate(
             id = "satin_metal", displayName = "缎面金属卡", family = "玻璃铭牌",
@@ -147,7 +262,11 @@ object ExportTemplates {
     fun byId(id: String): FrameTemplate? = ALL.firstOrNull { it.id == id }
 
     fun byFamily(): List<Pair<String, List<FrameTemplate>>> {
-        val order = listOf("留白", "画廊卡纸", "参数海报", "胶片边缘", "暗房冲印", "拍立得", "木框", "玻璃铭牌")
+        val order = listOf(
+            "背景模糊", "留白", "白边边框", "水印边框", "影像边框", "卡片边框",
+            "画廊卡纸", "参数海报", "胶片边缘", "暗房冲印", "拍立得", "木框",
+            "玻璃铭牌", "简约边框", "旅行票根", "电影字幕"
+        )
         val grouped = ALL.groupBy { it.family }
         return order.mapNotNull { f -> grouped[f]?.let { f to it } }
     }

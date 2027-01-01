@@ -11,6 +11,7 @@
 //
 
 import Foundation
+import Combine
 
 enum ShutterCountState: String, Sendable {
     case none = "NONE"

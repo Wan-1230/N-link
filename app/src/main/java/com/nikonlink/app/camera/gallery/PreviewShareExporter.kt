@@ -3,15 +3,17 @@ package com.nikonlink.app.camera.gallery
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
 import androidx.core.content.FileProvider
 import androidx.exifinterface.media.ExifInterface
 import com.nikonlink.app.camera.gallery.export.CropMath
 import com.nikonlink.app.camera.gallery.export.CropRenderer
 import com.nikonlink.app.camera.gallery.export.CubeLut
+import com.nikonlink.app.camera.gallery.export.CuratedFilter
+import com.nikonlink.app.camera.gallery.export.CuratedFilterRenderer
 import com.nikonlink.app.camera.gallery.export.ExportFrame
 import com.nikonlink.app.camera.gallery.export.ExportStyle
-import com.nikonlink.app.camera.gallery.export.ExportTemplates
 import com.nikonlink.app.camera.gallery.export.FrameTemplate
 import com.nikonlink.app.camera.gallery.export.GrainRenderer
 import com.nikonlink.app.camera.gallery.export.LosslessCrop
@@ -69,10 +71,7 @@ class PreviewShareExporter @Inject constructor(
             ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY,
             ExifInterface.TAG_FOCAL_LENGTH,
             ExifInterface.TAG_WHITE_BALANCE,
-            ExifInterface.TAG_FLASH,
-            ExifInterface.TAG_IMAGE_WIDTH,
-            ExifInterface.TAG_IMAGE_LENGTH,
-            ExifInterface.TAG_ORIENTATION
+            ExifInterface.TAG_FLASH
         )
 
         /**
@@ -118,7 +117,7 @@ class PreviewShareExporter @Inject constructor(
     /**
      * 出片选项（PRD v4.0 FR-50/51 / v4.1 FR-60~63/76）：全部新增项默认空/0，
      * 只填 [style]/[lut] 时与 v3.5.0 行为一致；全空时 [isPlain] 为真 → 走原有路径逐字节一致。
-     * 流水线顺序：LUT（含强度）→ 颗粒 → 模板（模板自带文字 + 自定义水印）→ 旧版式（仅未选模板时）。
+     * 流水线顺序：内置滤镜 → NP3 曲线 → LUT（含强度）→ 颗粒 → 模板（模板自带文字 + 自定义水印）→ 旧版式（仅未选模板时）。
      */
     data class ExportOptions(
         val style: ExportStyle = ExportStyle.NONE,
@@ -146,13 +145,19 @@ class PreviewShareExporter @Inject constructor(
         /** FR-64a：NP3 优化校准曲线（256 点；null = 不用） */
         val np3Curve: IntArray? = null,
         /** FR-64a：NP3 曲线强度 0..1（与 LUT 共用强度口径） */
-        val np3Strength: Float = 1f
+        val np3Strength: Float = 1f,
+        /** 内置风格滤镜（复用 内置滤镜规范 50 个 CuratedNp3FilterDefinition；null = 不用） */
+        val filter: CuratedFilter? = null,
+        /** 内置滤镜强度 0..100（0 = 旁路；口径同 内置滤镜规范 的偶数档） */
+        val filterStrength: Int = 100,
+        /** 空串关闭，auto 按每张照片的 EXIF 识别，其他值是随包款式 id。 */
+        val brandLogoId: String = ""
     ) {
         val isPlain: Boolean get() =
             style == ExportStyle.NONE && lut == null &&
                 template == null && watermark == null && customLine.isNullOrBlank() &&
                 grain <= 0 && crop == null && straighten == 0f && cropAspect == null &&
-                np3Curve == null
+                np3Curve == null && filter == null && brandLogoId.isEmpty()
     }
 
     /** 源图位置信息三态（PRD FR-08b）：已有 / 缺失 / 读不出。 */
@@ -249,16 +254,15 @@ class PreviewShareExporter @Inject constructor(
                     } else {
                         context.contentResolver.openInputStream(uri)
                     }
-                    val copied = input?.use { stream ->
-                        source.outputStream().use { output -> stream.copyTo(output) }
-                    } != null
-                    if (!copied || source.length() == 0L) {
+                    val copy = try {
+                        requireNotNull(input) { "读取本地图片失败" }.use { stream ->
+                            source.outputStream().use { output -> stream.copyTo(output) }
+                        }
+                        buildPreviewCopy(source, safeName, shareDir, options)
+                            ?: throw IllegalStateException("副本生成失败")
+                    } finally {
                         source.delete()
-                        throw IllegalStateException("读取本地图片失败")
                     }
-                    val copy = buildPreviewCopy(source, safeName, shareDir, options)
-                        ?: throw IllegalStateException("副本生成失败")
-                    source.delete()
                     uris.add(fileProviderUri(copy.file))
                     when (copy.gps) {
                         GpsPresence.MISSING -> gpsMissing.add(displayName)
@@ -353,38 +357,37 @@ class PreviewShareExporter @Inject constructor(
             return it
         }
 
-        var sample = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= PREVIEW_LONG_EDGE) {
-            sample *= 2
+        val scaled = ExportFrame.decode(ImageDecoder.createSource(source), PREVIEW_LONG_EDGE)
+        val styled = try {
+            applyStyle(scaled, options, source)
+        } catch (error: Throwable) {
+            if (!scaled.isRecycled) scaled.recycle()
+            throw error
         }
-        val bitmap = BitmapFactory.decodeFile(
-            source.absolutePath,
-            BitmapFactory.Options().apply { inSampleSize = sample }
-        ) ?: return null
-
-        val scaled = downscale(bitmap)
-        if (scaled !== bitmap) bitmap.recycle()
-
-        // 出片：LUT → 版式。任一步失败都回退到上一步的位图，不让整次导出失败。
-        val styled = applyStyle(scaled, options, source)
-        if (styled !== scaled) scaled.recycle()
-
-        val keptGps = settings.shareKeepGps
-        val ok = output.outputStream().use { out ->
-            styled.compress(Bitmap.CompressFormat.JPEG, PREVIEW_JPEG_QUALITY, out)
-        } && output.length() > 0
-        styled.recycle()
-        val gps = if (ok) copyExif(source, output, keptGps) else GpsPresence.UNREADABLE
-        if (!ok) output.delete()
-        return if (ok) PreviewCopy(output, gps) else null
+        try {
+            val ok = output.outputStream().use { out ->
+                styled.compress(Bitmap.CompressFormat.JPEG, PREVIEW_JPEG_QUALITY, out)
+            }
+            if (!ok || output.length() == 0L) {
+                output.delete()
+                return null
+            }
+            val gps = copyExif(source, output, settings.shareKeepGps, styled.width, styled.height)
+            return PreviewCopy(output, gps)
+        } catch (error: Throwable) {
+            output.delete()
+            throw error
+        } finally {
+            styled.recycle()
+        }
     }
 
-    /** 只有「几何」选项（裁剪 / 直线校正）才可能无损；任何色彩 / 版式 / 颗粒 / NP3 都必须重编码。 */
+    /** 只有「几何」选项（裁剪 / 直线校正）才可能无损；任何色彩 / 版式 / 颗粒 / NP3 / 内置滤镜都必须重编码。 */
     private fun geometryOnly(options: ExportOptions): Boolean =
         options.style == ExportStyle.NONE && options.lut == null &&
             options.template == null && options.watermark == null &&
             options.customLine.isNullOrBlank() && options.grain <= 0 &&
-            options.np3Curve == null
+            options.np3Curve == null && options.filter == null && options.brandLogoId.isEmpty()
 
     /**
      * FR-62 无损分支：对源 JPEG 做 DCT 域裁剪（+ 可选 90° 倍数转置），输出直接就是 `output`。
@@ -453,7 +456,7 @@ class PreviewShareExporter @Inject constructor(
     }
 
     /**
-     * 应用出片选项：LUT（含强度）→ 颗粒 → 模板/自定义水印 → 旧版式。
+     * 应用出片选项：内置滤镜 → NP3 曲线 → LUT（含强度）→ 颗粒 → 模板/自定义水印 → 旧版式。
      * 每一步都 runCatching —— 用户导入的 .cube 可能损坏、EXIF 可能读不出、
      * 水印图可能被删，这些都不该让「分享」整单失败（回退到上一步）。
      */
@@ -473,6 +476,17 @@ class PreviewShareExporter @Inject constructor(
             if (cropped != null && cropped !== current) {
                 current.recycle()
                 current = cropped
+            }
+        }
+
+        // 内置滤镜先改影调与色彩，再叠加 NP3 曲线与 LUT
+        options.filter?.let { filter ->
+            val styled = runCatching {
+                CuratedFilterRenderer.apply(current, filter, options.filterStrength)
+            }.getOrNull()
+            if (styled != null && styled !== current) {
+                current.recycle()
+                current = styled
             }
         }
 
@@ -507,68 +521,33 @@ class PreviewShareExporter @Inject constructor(
             }
         }
 
-        val tpl = options.template
-        if (tpl != null) {
-            val framed = runCatching {
-                TemplateRenderer.apply(
-                    current, tpl,
-                    TemplateRenderer.Context(
-                        exif = ExportFrame.readExif(sourceFile),
-                        customLine = options.customLine,
-                        extraWatermark = options.watermark
-                    )
-                )
-            }.getOrNull()
-            if (framed != null && framed !== current) {
+        if (options.template == null && options.style == ExportStyle.NONE &&
+            options.watermark == null && options.brandLogoId.isEmpty()) return current
+        val result = try {
+            TemplateRenderer.compose(current, context.resources, options, ExportFrame.readExif(sourceFile))
+        } catch (error: Throwable) {
+            // 显式选择的 Logo 必须出现在预览里，解码失败不能返回看似成功的空白版本。
+            if (options.brandLogoId.isNotEmpty()) {
                 current.recycle()
-                current = framed
+                throw error
             }
-        } else {
-            if (options.style != ExportStyle.NONE) {
-                val framed = runCatching {
-                    ExportFrame.apply(current, options.style, ExportFrame.readExif(sourceFile))
-                }.getOrNull()
-                if (framed != null && framed !== current) {
-                    current.recycle()
-                    current = framed
-                }
-            }
-            // 无模板但有自定义水印：叠到已有位图上（新图，不回收源）
-            options.watermark?.takeIf { it.hasContent }?.let { wm ->
-                val marked = runCatching {
-                    val out = current.copy(Bitmap.Config.ARGB_8888, true)
-                    val c = android.graphics.Canvas(out)
-                    com.nikonlink.app.camera.gallery.export.WatermarkRenderer.applyToCanvas(
-                        c, wm, 0, 0, out.width, out.height
-                    )
-                    out
-                }.getOrNull()
-                if (marked != null) {
-                    current.recycle()
-                    current = marked
-                }
-            }
+            return current
         }
-        return current
-    }
-
-    private fun downscale(bitmap: Bitmap): Bitmap {
-        val longEdge = maxOf(bitmap.width, bitmap.height)
-        if (longEdge <= PREVIEW_LONG_EDGE) return bitmap
-        val scale = PREVIEW_LONG_EDGE.toFloat() / longEdge
-        val width = (bitmap.width * scale).toInt().coerceAtLeast(1)
-        val height = (bitmap.height * scale).toInt().coerceAtLeast(1)
-        return Bitmap.createScaledBitmap(bitmap, width, height, true)
+        if (result !== current) current.recycle()
+        return result
     }
 
     /**
      * 拍摄参数 EXIF 回写到副本文件（文件路径构造才支持 saveAttributes）；
      * GPS 仅在用户显式开启「分享保留 GPS」时保留，默认剥离。
      */
-    private fun copyExif(source: File, target: File, keepGps: Boolean): GpsPresence {
+    private fun copyExif(source: File, target: File, keepGps: Boolean, width: Int, height: Int): GpsPresence {
         return runCatching {
             val src = source.inputStream().use { ExifInterface(it) }
             val dst = ExifInterface(target.absolutePath)
+            dst.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
+            dst.setAttribute(ExifInterface.TAG_IMAGE_WIDTH, width.toString())
+            dst.setAttribute(ExifInterface.TAG_IMAGE_LENGTH, height.toString())
             EXIF_COPY_TAGS.forEach { tag ->
                 src.getAttribute(tag)?.let { dst.setAttribute(tag, it) }
             }

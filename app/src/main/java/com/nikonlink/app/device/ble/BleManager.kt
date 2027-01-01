@@ -3,8 +3,12 @@ package com.nikonlink.app.device.ble
 import android.annotation.SuppressLint
 import android.bluetooth.*
 import android.bluetooth.le.*
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.ParcelUuid
+import androidx.core.content.ContextCompat
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -83,6 +87,9 @@ class BleManager @Inject constructor(
         private const val RSSI_HEARTBEAT_MS = 5000L
         private const val RSSI_FAIL_LIMIT = 3
         private const val CLIENT_NAME_PREFIX = "N-Link"
+        private const val NOTIFICATION_SETUP_TIMEOUT_MS = 5000L
+        private const val PAIRING_START_DELAY_MS = 800L
+        private const val CONTROLLER_ID_TIMEOUT_MS = 15000L
     }
 
     private val bluetoothManager = context.getSystemService(BluetoothManager::class.java)
@@ -96,6 +103,8 @@ class BleManager @Inject constructor(
     private var pairingTimeoutJob: Job? = null
     private var serviceDiscoveryTimeoutJob: Job? = null
     private var finalizationJob: Job? = null
+    private var notificationTimeoutJob: Job? = null
+    private var controllerIdTimeoutJob: Job? = null
     private var fallbackScope: CoroutineScope? = null
     private var scope: CoroutineScope? = null
 
@@ -107,6 +116,11 @@ class BleManager @Inject constructor(
     private val pendingNotifications = ArrayDeque<Pair<UUID, Boolean>>()
     private var missedRssiReads = 0
     private var connectedDeviceAddress: String? = null
+    private var gattGeneration = 0L
+    private var controllerIdPending = false
+    private var bondReceiverRegistered = false
+    private var bondRecoveryAddress: String? = null
+    private var bondRecoveryAttempted = false
 
     private val _connectionState = MutableStateFlow(BleConnectionState.DISCONNECTED)
     val connectionState: StateFlow<BleConnectionState> = _connectionState.asStateFlow()
@@ -136,6 +150,7 @@ class BleManager @Inject constructor(
         this.scope = scope
         fallbackScope?.cancel()
         fallbackScope = null
+        registerBondReceiver()
         Timber.tag(TAG).i("BleManager started")
     }
 
@@ -143,6 +158,7 @@ class BleManager @Inject constructor(
         stopHeartbeat()
         stopScan()
         disconnect()
+        unregisterBondReceiver()
         connectTimeoutJob?.cancel()
         connectTimeoutJob = null
         pairingTimeoutJob?.cancel()
@@ -168,6 +184,7 @@ class BleManager @Inject constructor(
 
         stopScan()
         _connectionState.value = BleConnectionState.SCANNING
+        scanFoundAny = false
 
         // 优先按尼康服务 UUID 过滤，减少非相机设备干扰。
         val scanFilters = NikonBleProfile.KNOWN_SERVICE_UUIDS.map {
@@ -181,7 +198,10 @@ class BleManager @Inject constructor(
         val scanCallback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 val device = result.device
-                val name = device.name ?: return
+                val name = device.name
+                    ?: result.scanRecord?.deviceName
+                    ?: "Nikon 相机"
+                scanFoundAny = true
                 val cameraDevice = CameraDevice(
                     address = device.address,
                     name = name,
@@ -201,6 +221,14 @@ class BleManager @Inject constructor(
         scanner.startScan(scanFilters, scanSettings, scanCallback)
         this.scanCallback = scanCallback
 
+        scanFallbackJob = activeScope().launch {
+            delay(8_000L)
+            if (!scanFoundAny && this@BleManager.scanCallback === scanCallback) {
+                Timber.tag(TAG).i("No Nikon BLE advertisement found, retrying without UUID filter")
+                runCatching { scanner.stopScan(scanCallback) }
+                runCatching { scanner.startScan(null, scanSettings, scanCallback) }
+            }
+        }
         scanJob = activeScope().launch {
             delay(SCAN_DURATION_MS)
             stopScan()
@@ -209,10 +237,14 @@ class BleManager @Inject constructor(
     }
 
     private var scanCallback: ScanCallback? = null
+    private var scanFoundAny = false
+    private var scanFallbackJob: Job? = null
 
     @SuppressLint("MissingPermission")
     fun stopScan() {
         scanJob?.cancel()
+        scanFallbackJob?.cancel()
+        scanFallbackJob = null
         scanCallback?.let { callback ->
             bluetoothAdapter?.bluetoothLeScanner?.stopScan(callback)
         }
@@ -237,6 +269,7 @@ class BleManager @Inject constructor(
 
         stopScan()
         disconnectInternal()
+        val generation = ++gattGeneration
         connectTimeoutJob?.cancel()
         connectTimeoutJob = null
         pairingTimeoutJob?.cancel()
@@ -255,6 +288,8 @@ class BleManager @Inject constructor(
         missedRssiReads = 0
         _connectionState.value = BleConnectionState.CONNECTING
         connectedDeviceAddress = address
+        bondRecoveryAddress = null
+        bondRecoveryAttempted = false
 
         gatt = device.connectGatt(
             context,
@@ -262,10 +297,14 @@ class BleManager @Inject constructor(
             gattCallback,
             BluetoothDevice.TRANSPORT_LE
         )
+        if (gatt == null) {
+            failConnect("无法打开蓝牙连接，请确认相机仍在配对模式")
+            return
+        }
 
         connectTimeoutJob = activeScope().launch {
             delay(GATT_TIMEOUT_MS)
-            if (_connectionState.value == BleConnectionState.CONNECTING) {
+            if (generation == gattGeneration && _connectionState.value == BleConnectionState.CONNECTING) {
                 Timber.tag(TAG).w("GATT connect timed out after ${GATT_TIMEOUT_MS}ms")
                 failConnect()
             }
@@ -290,6 +329,10 @@ class BleManager @Inject constructor(
         serviceDiscoveryTimeoutJob = null
         finalizationJob?.cancel()
         finalizationJob = null
+        notificationTimeoutJob?.cancel()
+        notificationTimeoutJob = null
+        controllerIdTimeoutJob?.cancel()
+        controllerIdTimeoutJob = null
         pairingSession = null
         pairingFinalized = false
         mtuNegotiated = false
@@ -300,21 +343,106 @@ class BleManager @Inject constructor(
         gatt?.disconnect()
         gatt?.close()
         gatt = null
+        gattGeneration++
+        controllerIdPending = false
         connectedDeviceAddress = null
         missedRssiReads = 0
     }
 
     @SuppressLint("MissingPermission")
-    private fun failConnect() {
+    private fun failConnect(message: String? = null) {
         _connectFailed.tryEmit(Unit)
         disconnectInternal()
+        if (message != null) _pairingMessage.value = message
         _connectionState.value = BleConnectionState.DISCONNECTED
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun beginBondRecovery(address: String): Boolean {
+        if (bondRecoveryAttempted) return false
+        val device = runCatching { bluetoothAdapter?.getRemoteDevice(address) }.getOrNull() ?: return false
+        if (device.bondState != BluetoothDevice.BOND_NONE) return false
+        bondRecoveryAttempted = true
+        bondRecoveryAddress = address
+        _pairingMessage.value = "正在建立系统蓝牙配对"
+        val started = runCatching { device.createBond() }.getOrDefault(false)
+        if (!started) {
+            bondRecoveryAddress = null
+            _pairingMessage.value = "蓝牙配对未启动，请在系统蓝牙设置中重试"
+        }
+        return started
+    }
+
+    private fun registerBondReceiver() {
+        if (bondReceiverRegistered) return
+        runCatching {
+            ContextCompat.registerReceiver(
+                context,
+                bondReceiver,
+                IntentFilter().apply {
+                    addAction(BluetoothDevice.ACTION_PAIRING_REQUEST)
+                    addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
+                },
+                ContextCompat.RECEIVER_EXPORTED
+            )
+            bondReceiverRegistered = true
+        }.onFailure {
+            Timber.tag(TAG).w(it, "Unable to register Bluetooth bond receiver")
+        }
+    }
+
+    private fun unregisterBondReceiver() {
+        if (!bondReceiverRegistered) return
+        runCatching { context.unregisterReceiver(bondReceiver) }
+        bondReceiverRegistered = false
+    }
+
+    private val bondReceiver = object : BroadcastReceiver() {
+        override fun onReceive(receiverContext: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            val device = intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE) ?: return
+            val address = device.address
+            if (address != connectedDeviceAddress && address != bondRecoveryAddress) return
+            when (action) {
+                BluetoothDevice.ACTION_PAIRING_REQUEST -> {
+                    val variant = intent.getIntExtra(
+                        BluetoothDevice.EXTRA_PAIRING_VARIANT,
+                        -1
+                    )
+                    if (variant == BluetoothDevice.PAIRING_VARIANT_PIN ||
+                        variant == BluetoothDevice.PAIRING_VARIANT_PASSKEY_CONFIRMATION
+                    ) {
+                        _pairingMessage.value = "请在系统蓝牙弹窗中确认相机配对"
+                        Timber.tag(TAG).i("Bluetooth pairing request received, waiting for system confirmation")
+                    }
+                }
+                BluetoothDevice.ACTION_BOND_STATE_CHANGED -> {
+                    val state = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, -1)
+                    if (state == BluetoothDevice.BOND_BONDED && address == bondRecoveryAddress) {
+                        val target = bondRecoveryAddress
+                        bondRecoveryAddress = null
+                        if (target != null) {
+                            activeScope().launch {
+                                delay(600)
+                                connect(target)
+                            }
+                        }
+                    } else if (state == BluetoothDevice.BOND_NONE && address == bondRecoveryAddress) {
+                        _pairingMessage.value = "蓝牙配对失败，请在系统蓝牙设置中删除旧相机后重试"
+                    }
+                }
+            }
+        }
     }
 
     @SuppressLint("MissingPermission")
     private val gattCallback = object : BluetoothGattCallback() {
 
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+            if (this@BleManager.gatt !== gatt) {
+                runCatching { gatt.close() }
+                return
+            }
             when (newState) {
                 BluetoothProfile.STATE_CONNECTED -> {
                     Timber.tag(TAG).i("GATT connected, negotiating MTU 517...")
@@ -339,6 +467,11 @@ class BleManager @Inject constructor(
                     if (status != BluetoothGatt.GATT_SUCCESS &&
                         _connectionState.value == BleConnectionState.CONNECTING
                     ) {
+                        val address = connectedDeviceAddress
+                        if (pairingSession == null && address != null && beginBondRecovery(address)) {
+                            gatt.close()
+                            return
+                        }
                         _connectFailed.tryEmit(Unit)
                     }
                     _connectionState.value = BleConnectionState.DISCONNECTED
@@ -364,6 +497,7 @@ class BleManager @Inject constructor(
         }
 
         override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
+            if (this@BleManager.gatt !== gatt) return
             mtuNegotiated = true
             serviceDiscoveryTimeoutJob?.cancel()
             serviceDiscoveryTimeoutJob = null
@@ -379,13 +513,18 @@ class BleManager @Inject constructor(
         }
 
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+            if (this@BleManager.gatt !== gatt) return
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 Timber.tag(TAG).e("Service discovery failed: $status")
                 failConnect()
                 return
             }
 
-            val service = gatt.getService(NikonBleProfile.SERVICE_DE01)
+            val service = gatt.services.firstOrNull { candidate ->
+                candidate.getCharacteristic(NikonBleProfile.AUTHENTICATION) != null ||
+                    candidate.getCharacteristic(NikonBleProfile.REMOTE_PAIR) != null
+            }
+                ?: gatt.getService(NikonBleProfile.SERVICE_DE01)
                 ?: gatt.getService(NikonBleProfile.SERVICE_DE00)
                 ?: gatt.getService(NikonBleProfile.LSS_SERVICE)
             if (service == null) {
@@ -404,11 +543,12 @@ class BleManager @Inject constructor(
 
             pairedCharacteristic = authChar
             setupNotifications(gatt, service, authChar.uuid)
-
-            activeScope().launch {
-                delay(400)
-                if (this@BleManager.gatt !== gatt) return@launch
-                startPairing(gatt, service, authChar)
+            notificationTimeoutJob?.cancel()
+            notificationTimeoutJob = activeScope().launch {
+                delay(NOTIFICATION_SETUP_TIMEOUT_MS)
+                if (this@BleManager.gatt === gatt && pairingSession == null) {
+                    failConnect("相机通知通道未就绪，请保持相机亮屏后重试")
+                }
             }
         }
 
@@ -417,6 +557,7 @@ class BleManager @Inject constructor(
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray
         ) {
+            if (this@BleManager.gatt !== gatt) return
             when (characteristic.uuid) {
                 NikonBleProfile.AUTHENTICATION -> {
                     handlePairingStage(value)
@@ -440,6 +581,7 @@ class BleManager @Inject constructor(
             characteristic: BluetoothGattCharacteristic,
             status: Int
         ) {
+            if (this@BleManager.gatt !== gatt) return
             if (status != BluetoothGatt.GATT_SUCCESS) return
             when (characteristic.uuid) {
                 NikonBleProfile.CONNECTION_CONFIGURATION -> {
@@ -456,7 +598,15 @@ class BleManager @Inject constructor(
             characteristic: BluetoothGattCharacteristic,
             status: Int
         ) {
+            if (this@BleManager.gatt !== gatt) return
             Timber.tag(TAG).d("Write ${characteristic.uuid} status=$status")
+            if (characteristic.uuid == NikonBleProfile.CLIENT_DEVICE_NAME && controllerIdPending) {
+                if (status == BluetoothGatt.GATT_SUCCESS) {
+                    completeConnection()
+                } else {
+                    failConnect("相机未接受手机身份，请重试")
+                }
+            }
         }
 
         override fun onDescriptorWrite(
@@ -464,8 +614,11 @@ class BleManager @Inject constructor(
             descriptor: BluetoothGattDescriptor,
             status: Int
         ) {
+            if (this@BleManager.gatt !== gatt) return
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 Timber.tag(TAG).w("Descriptor write failed: ${descriptor.uuid} status=$status")
+                failConnect("相机通知订阅失败，请保持相机亮屏后重试")
+                return
             }
             enableNextNotification(gatt)
         }
@@ -504,9 +657,24 @@ class BleManager @Inject constructor(
 
     @SuppressLint("MissingPermission")
     private fun enableNextNotification(gatt: BluetoothGatt) {
+        if (this.gatt !== gatt) return
         val service = currentGattService ?: return
         while (true) {
-            val entry = pendingNotifications.removeFirstOrNull() ?: return
+            val entry = pendingNotifications.removeFirstOrNull()
+            if (entry == null) {
+                notificationTimeoutJob?.cancel()
+                notificationTimeoutJob = null
+                val auth = pairedCharacteristic
+                if (auth != null && pairingSession == null) {
+                    activeScope().launch {
+                        delay(PAIRING_START_DELAY_MS)
+                        if (this@BleManager.gatt === gatt && pairingSession == null) {
+                            startPairing(gatt, service, auth)
+                        }
+                    }
+                }
+                return
+            }
             val characteristic = service.getCharacteristic(entry.first) ?: continue
             val descriptor = characteristic.getDescriptor(NikonBleProfile.CCC_DESCRIPTOR) ?: continue
             characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
@@ -535,6 +703,8 @@ class BleManager @Inject constructor(
         authCharacteristic: BluetoothGattCharacteristic
     ) {
         if (pairingSession != null) return
+        notificationTimeoutJob?.cancel()
+        notificationTimeoutJob = null
 
         val timestamp = ByteArray(8).also { secureRandom.nextBytes(it) }
         val clientId = ByteArray(8).also { secureRandom.nextBytes(it) }
@@ -603,7 +773,10 @@ class BleManager @Inject constructor(
         pairingSession = null
         _pairingMessage.value = null
 
-        val service = gatt.getService(NikonBleProfile.SERVICE_DE01)
+        val service = gatt.services.firstOrNull { candidate ->
+            candidate.getCharacteristic(NikonBleProfile.CLIENT_DEVICE_NAME) != null
+        }
+            ?: gatt.getService(NikonBleProfile.SERVICE_DE01)
             ?: gatt.getService(NikonBleProfile.SERVICE_DE00)
             ?: gatt.getService(NikonBleProfile.LSS_SERVICE)
         val nameChar = service?.getCharacteristic(NikonBleProfile.CLIENT_DEVICE_NAME)
@@ -613,15 +786,38 @@ class BleManager @Inject constructor(
             val nameBytes = clientName.toByteArray(Charsets.US_ASCII)
             val padded = ByteArray(32)
             nameBytes.copyInto(padded, 0, 0, nameBytes.size.coerceAtMost(32))
-            writeCharacteristic(nameChar, padded)
+            controllerIdPending = true
+            _pairingMessage.value = "正在确认手机身份"
+            if (!writeCharacteristic(nameChar, padded)) {
+                failConnect("手机身份写入失败，请重试")
+                return
+            }
+            controllerIdTimeoutJob?.cancel()
+            controllerIdTimeoutJob = activeScope().launch {
+                delay(CONTROLLER_ID_TIMEOUT_MS)
+                if (controllerIdPending && this@BleManager.gatt === gatt) {
+                    failConnect("相机身份确认超时，请重试")
+                }
+            }
+        } else {
+            completeConnection()
         }
+    }
 
+    private fun completeConnection() {
+        if (_connectionState.value == BleConnectionState.CONNECTED) return
+        controllerIdPending = false
+        controllerIdTimeoutJob?.cancel()
+        controllerIdTimeoutJob = null
+        _pairingMessage.value = null
         _connectionState.value = BleConnectionState.CONNECTED
         startHeartbeat()
         activeScope().launch {
             delay(250)
             requestWifiCredential()
         }
+        bondRecoveryAttempted = false
+        bondRecoveryAddress = null
         Timber.tag(TAG).i("BLE connected with Nikon pairing confirmed")
     }
 
@@ -630,14 +826,15 @@ class BleManager @Inject constructor(
     }
 
     @SuppressLint("MissingPermission")
-    private fun writeCharacteristic(characteristic: BluetoothGattCharacteristic, value: ByteArray) {
-        val g = gatt ?: return
-        try {
+    private fun writeCharacteristic(characteristic: BluetoothGattCharacteristic, value: ByteArray): Boolean {
+        val g = gatt ?: return false
+        return try {
             characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
             characteristic.value = value
             g.writeCharacteristic(characteristic)
         } catch (e: Exception) {
             Timber.tag(TAG).e(e, "writeCharacteristic failed")
+            false
         }
     }
 

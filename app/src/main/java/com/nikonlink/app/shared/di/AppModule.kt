@@ -216,7 +216,9 @@ object AppModule {
         context,
         NLinkDatabase::class.java,
         "n-link.db"
-    ).addMigrations(NLinkDatabase.MIGRATION_1_2, NLinkDatabase.MIGRATION_2_3).build()
+    ).addMigrations(
+        NLinkDatabase.MIGRATION_1_2, NLinkDatabase.MIGRATION_2_3, NLinkDatabase.MIGRATION_3_4
+    ).build()
 
     @Provides
     @Singleton

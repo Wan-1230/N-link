@@ -1,10 +1,13 @@
 package com.nikonlink.app.device.wifi_ap
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.*
 import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSpecifier
 import android.os.Build
+import androidx.core.content.ContextCompat
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -220,7 +223,7 @@ class WifiManager @Inject constructor(
         if (credential.password.isNotEmpty()) {
             builder.setWpa2Passphrase(credential.password)
         }
-        if (band != 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        if (band != 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setBand(band)
         }
         return NetworkRequest.Builder()
@@ -339,6 +342,9 @@ class WifiManager @Inject constructor(
         val scanFreq = withContext(Dispatchers.IO) {
             runCatching { wifiManager.startScan() }
             delay(SCAN_SETTLE_MS)
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED
+            ) return@withContext 0
             runCatching {
                 wifiManager.scanResults
                     .firstOrNull { it.SSID == targetSsid && it.frequency > 0 }

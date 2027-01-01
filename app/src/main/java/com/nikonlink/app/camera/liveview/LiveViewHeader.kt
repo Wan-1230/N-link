@@ -93,7 +93,7 @@ object LiveViewHeader {
         val displayLeft: Int get() = displayCenterX - displayWidth / 2
         val displayTop: Int get() = displayCenterY - displayHeight / 2
 
-        /** JPEG 区域在 whole 中居中放置；display 缺失时的回退域（逆向实现同款）。 */
+        /** JPEG 区域在 whole 中居中放置；display 缺失时的回退域（基准实现同款）。 */
         private val hasUsableImageArea: Boolean
             get() = jpegWidth in 1..wholeWidth && jpegHeight in 1..wholeHeight
         private val imageLeft: Int get() = (wholeWidth - jpegWidth) / 2
@@ -150,7 +150,7 @@ object LiveViewHeader {
         /**
          * 当前应回显的 AF 区域。
          *
-         * 与逆向实现一致：跟踪框 > 主体检测框 > 控制框；主体检测有多个时优先选中项，
+         * 与基准实现一致：跟踪框 > 主体检测框 > 控制框；主体检测有多个时优先选中项，
          * 控制框优先 selected 索引对应的 primary，避免把机身边缘的次要框画成对焦点。
          */
         fun activeAfArea(): AfArea? {
@@ -189,9 +189,9 @@ object LiveViewHeader {
          * 点击位置（相对监看 JPEG 内容，0..1）→ ChangeAfArea 的 whole 坐标。
          * 与回显换算严格互逆：displayLeft + nx * displayWidth。
          *
-         * display 原点按逆向实现夹到 `[0, whole-display]`：displayCenter 报得比
+         * display 原点按基准实现夹到 `[0, whole-display]`：displayCenter 报得比
          * 半个 display 还靠边时，相机实际会把画面贴边显示，而不是出现负原点。
-         * display 缺失时按逆向实现回退到「JPEG 居中放在 whole 中」的域。
+         * display 缺失时按基准实现回退到「JPEG 居中放在 whole 中」的域。
          */
         fun afCoordFromNormalized(nx: Float, ny: Float): Pair<Int, Int>? {
             val x: Float
@@ -257,7 +257,7 @@ object LiveViewHeader {
             }
             val maxAreas = if (major == 2) MAX_AREAS_V2 else MAX_AREAS_V1
             val declaredCount = u8(buf, 44)
-            // 逆向实现只按声明 count 读取；旧版 v1 在 count 不可信时读满 42 槽，
+            // 基准实现只按声明 count 读取；旧版 v1 在 count 不可信时读满 42 槽，
             // 会把未使用槽的残留字节当成 AF 区域画到屏幕上，这里改为直接判无效。
             val count = if (declaredCount in 1..maxAreas) declaredCount else 0
             val headerEnd = 8 + headerBytes

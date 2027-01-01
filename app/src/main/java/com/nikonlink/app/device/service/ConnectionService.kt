@@ -14,9 +14,16 @@ import com.nikonlink.app.NLinkApp
 import com.nikonlink.app.R
 import com.nikonlink.app.device.model.ConnectionState
 import com.nikonlink.app.device.connect.ConnectionManager
+import com.camerakit.api.CameraState
+import com.nikonlink.app.device.ap.ApConnectionService
+import com.nikonlink.app.device.ftp.FtpPushServer
+import com.nikonlink.app.device.usb.UsbConnectionState
+import com.nikonlink.app.device.usb.UsbPtpManager
 import com.nikonlink.app.shared.common.AppEventLogger
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import timber.log.Timber
 import javax.inject.Inject
@@ -48,6 +55,10 @@ class ConnectionService : LifecycleService() {
     @Inject
     lateinit var connectionManager: ConnectionManager
 
+    @Inject lateinit var usb: UsbPtpManager
+    @Inject lateinit var ap: ApConnectionService
+    @Inject lateinit var ftp: FtpPushServer
+
     @Inject
     lateinit var eventLogger: AppEventLogger
 
@@ -56,7 +67,6 @@ class ConnectionService : LifecycleService() {
     override fun onCreate() {
         super.onCreate()
         Timber.tag(TAG).i("Service created")
-        acquireWakeLock()
         startForegroundWithNotification()
         startConnectionManager()
         observeConnectionState()
@@ -103,6 +113,7 @@ class ConnectionService : LifecycleService() {
      */
     private fun acquireWakeLock() {
         val powerManager = getSystemService(PowerManager::class.java)
+        if (wakeLock?.isHeld == true) return
         wakeLock = powerManager.newWakeLock(
             PowerManager.PARTIAL_WAKE_LOCK,
             WAKELOCK_TAG
@@ -114,6 +125,7 @@ class ConnectionService : LifecycleService() {
     }
 
     private fun releaseWakeLock() {
+        if (wakeLock == null) return
         wakeLock?.let {
             if (it.isHeld) {
                 it.release()
@@ -135,8 +147,7 @@ class ConnectionService : LifecycleService() {
         startForeground(
             NOTIFICATION_ID,
             buildNotification(title, text),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
         )
     }
 
@@ -154,14 +165,24 @@ class ConnectionService : LifecycleService() {
      */
     private fun observeConnectionState() {
         lifecycleScope.launch {
-            connectionManager.connectionState.collectLatest { state ->
+            combine(connectionManager.connectionState, usb.usbState, ap.state, ftp.state) { state, cable, wifi, server ->
+                val activeLink = when {
+                    cable == UsbConnectionState.CONNECTED -> "USB 有线已连接"
+                    wifi is CameraState.Connected -> "相机热点已连接"
+                    server is FtpPushServer.State.Listening -> "正在等待相机推送文件"
+                    else -> null
+                }
+                state to activeLink
+            }.distinctUntilChanged().collectLatest { (state, link) ->
+                val active = link != null || state != ConnectionState.DISCONNECTED
+                if (active) acquireWakeLock() else releaseWakeLock()
                 // BK-27：落一份最后状态，供服务被系统重建时判断「上次是否还在会话里」。
                 // 只写 SharedPreferences（状态变化频率低），不触发任何连接动作。
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit()
-                    .putBoolean(KEY_ACTIVE, state != ConnectionState.DISCONNECTED)
+                    .putBoolean(KEY_ACTIVE, active)
                     .putString(KEY_STATE, state.name)
                     .apply()
-                val (title, text) = renderNotification(state)
+                val (title, text) = if (link != null) "N-Link" to link else renderNotification(state)
                 updateNotification(title, text)
             }
         }

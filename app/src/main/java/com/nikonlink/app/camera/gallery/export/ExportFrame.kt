@@ -3,20 +3,36 @@ package com.nikonlink.app.camera.gallery.export
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorSpace
+import android.graphics.ImageDecoder
 import android.graphics.Paint
 import android.graphics.Typeface
 import androidx.exifinterface.media.ExifInterface
 import java.io.File
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /**
- * 自产版式合成（PRD FR-50/51）：只画参数条 / 白边，不内置任何第三方模板、字体或商标。
+ * 参数条 / 白边合成（PRD FR-50/51）。品牌标识按用户选择单独渲染。
  *
  * - 字体用系统等宽（MONOSPACE），不打包字体文件，避开授权问题；
  * - 只读 EXIF 的机型/镜头/曝光参数，不读 GPS、不写回 EXIF；
  * - 返回新 Bitmap，不回收源图（调用方决定生命周期）。
  */
 object ExportFrame {
+
+    /** 先按 EXIF 转正和缩放，再绘制文字与标识，竖拍照片的页脚也保持水平。 */
+    fun decode(source: ImageDecoder.Source, edge: Int): Bitmap =
+        ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+            val size = info.size
+            val scale = edge.toFloat() / maxOf(size.width, size.height)
+            if (scale < 1f) decoder.setTargetSize(
+                (size.width * scale).roundToInt().coerceAtLeast(1),
+                (size.height * scale).roundToInt().coerceAtLeast(1)
+            )
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
+        }
 
     data class ExifSummary(
         val camera: String?,
@@ -34,7 +50,8 @@ object ExportFrame {
          * FR-61：胶片编号槽位。**不是 EXIF 里的字段**，而是「同一卷/同一批」的自定义标记
          * （用户在模板里填，如需）。默认 null，模板不画。
          */
-        val filmNo: String? = null
+        val filmNo: String? = null,
+        val make: String? = null
     ) {
         val titleLine: String
             get() = listOfNotNull(clean(camera), clean(lens))
@@ -54,6 +71,7 @@ object ExportFrame {
     fun readExif(file: File): ExifSummary = runCatching {
         val e = ExifInterface(file.absolutePath)
         ExifSummary(
+            make = clean(e.getAttribute(ExifInterface.TAG_MAKE)),
             camera = clean(e.getAttribute(ExifInterface.TAG_MODEL)),
             lens = clean(e.getAttribute(ExifInterface.TAG_LENS_MODEL)),
             focal = focalText(e.getAttribute(ExifInterface.TAG_FOCAL_LENGTH)),
@@ -71,7 +89,7 @@ object ExportFrame {
     }
 
     /** [style] 为 NONE 时直接返回源图，不复制、不绘制。 */
-    fun apply(src: Bitmap, style: ExportStyle, exif: ExifSummary): Bitmap {
+    fun apply(src: Bitmap, style: ExportStyle, exif: ExifSummary, logo: BrandArtwork? = null): Bitmap {
         if (style == ExportStyle.NONE) return src
 
         val spec = FrameLayoutMath.spec(style, src.width, src.height)
@@ -83,6 +101,10 @@ object ExportFrame {
         val dark = style == ExportStyle.PARAM_BAR
         canvas.drawColor(if (dark) Color.rgb(16, 16, 16) else Color.WHITE)
         canvas.drawBitmap(src, spec.left.toFloat(), spec.top.toFloat(), null)
+        if (logo != null) {
+            logo.drawFooter(canvas, outH - spec.bottom, spec.bottom, dark, exif, null)
+            return out
+        }
 
         val title = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL)

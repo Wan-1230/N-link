@@ -1333,7 +1333,7 @@ class WifiDirectConnector @Inject constructor(
             // FR-39①：reason=1 持续被拒 → 主机注册引导取代"占用"文案。
             // 旧文案让用户"去别的设备断开"——同一路由器场景现场根本没有别的设备，
             // 相机拒的是**本机 GUID**，等待与断开都无解。双入口口径来自同类应用分析
-            // 逆向（原生 STA 菜单机型走「连接至智能设备」STA mode；其他机型走
+            // 协议验证（原生 STA 菜单机型走「连接至智能设备」STA mode；其他机型走
             // 「连接到 PC」网络设定），另附路由器访客网络/AP 隔离注意项。
             StaFailureClass.BUSY_OTHER_CLIENT -> if (initFail1Persistent &&
                 initFailReason == PtpConstants.INIT_FAIL_CONNECTION_IN_USE

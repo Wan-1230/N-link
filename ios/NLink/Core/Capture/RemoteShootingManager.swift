@@ -18,6 +18,7 @@
 //
 
 import Foundation
+import Combine
 
 // MARK: - 状态
 
@@ -162,7 +163,8 @@ final class RemoteShootingManager: ObservableObject {
     /// 单张拍摄。`autofocus` 为假时跳过 AF 直接释放（B 门/间隔用得上）。
     @discardableResult
     func capture(autofocus: Bool = true) async -> Bool {
-        guard state == .idle else {
+        let isIntervalCapture = state == .intervalShooting
+        guard state == .idle || isIntervalCapture else {
             message = "正在拍摄中，请稍候。"
             return false
         }
@@ -188,7 +190,7 @@ final class RemoteShootingManager: ObservableObject {
         } else {
             message = lastShutterErrorMessage ?? "相机没有响应拍摄命令。请确认机身处于拍照档、没有停在回放或菜单界面，然后重试。"
         }
-        state = .idle
+        state = isIntervalCapture ? .intervalShooting : .idle
         return ok
     }
 

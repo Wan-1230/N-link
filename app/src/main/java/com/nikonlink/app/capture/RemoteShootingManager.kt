@@ -842,7 +842,7 @@ class RemoteShootingManager @Inject constructor(
      * 应用模式切换（进入/退出录像）后确认监看仍在运行，掉了就重启一次。
      *
      * 依据：收到 CaptureComplete / CaptureCompleteRecInSdram 时，
-     * 若处于 liveview 会调用 `ptp_nikon_start_liveview` 重启；参考实现同类实现也有
+     * 若处于 liveview 会调用 `ptp_nikon_start_liveview` 重启；基准实现同类实现也有
      * `USB remote LiveView restart after camera mode failure / after config retry`。
      * 只重启一次并带短暂沉降等待，避免与正在恢复的相机抢通道。
      */

@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.hardware.usb.*
 import android.os.Build
+import androidx.core.content.ContextCompat
 import com.nikonlink.app.device.model.CameraModelCatalog
 import com.nikonlink.app.device.ptp.MtpObjectPropListParser
 import com.nikonlink.app.device.ptp.MtpObjectProps
@@ -698,7 +699,7 @@ class UsbPtpManager @Inject constructor(
      * 可能仍认为会话被占用，此时 OpenSession 返回 `0x2019 DeviceBusy`/`0x201E`，
      * 旧版直接判失败 → 退避重连 → 用户体感"要插拔好几次才连得上"。
      *
-     * **做法**（对齐参考实现同类实现的 `fresh PTP session failed after stale-session
+     * **做法**（对齐基准实现同类实现的 `fresh PTP session failed after stale-session
      * recovery`）：CloseSession(0x1003) 清掉相机侧残留 → DeviceReady → 重试 OpenSession 一次。
      * 只重试一次，避免在真·不可用（相机休眠/线缆故障）时形成忙等。
      */
@@ -1643,11 +1644,12 @@ class UsbPtpManager @Inject constructor(
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
             addAction(ACTION_USB_PERMISSION)
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            context.registerReceiver(usbReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            context.registerReceiver(usbReceiver, filter)
-        }
+        ContextCompat.registerReceiver(
+            context,
+            usbReceiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
     }
 
     private fun unregisterReceivers() {

@@ -25,7 +25,7 @@ import kotlinx.coroutines.sync.withLock
 /**
  * AP 连接（整体替换版）：网络绑定 + [ApPtpClient] 引擎（开源 PTP/IP 实现整体移植）。
  *
- * 连接编排忠实参考实现：每次握手随机 GUID、事件通道无额外等待、
+ * 连接编排忠实基准实现：每次握手随机 GUID、事件通道无额外等待、
  * OpenSession → GetDeviceInfo 即连成。失败**直接自动重试**（无冷却门）。
  * STA / USB 不经由本类，互不影响。
  */
@@ -154,7 +154,7 @@ class ApCameraConnection internal constructor(
         startLostWatcher()
     }
 
-    /** 引擎断链观察：connected 翻 false 即上报传输丢失（参考实现断链语义）。 */
+    /** 引擎断链观察：connected 翻 false 即上报传输丢失（基准实现断链语义）。 */
     private fun startLostWatcher() {
         lostWatcher?.cancel()
         lostWatcher = scope.launch {

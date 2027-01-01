@@ -5,11 +5,11 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** FR-64b：Picture Control 槽位协议常量与参数形状（复用本地逆向样本的实测结论）。 */
+/** FR-64b：Picture Control 槽位协议常量与参数形状（复用本地协议样本的实测结论）。 */
 class PictureControlSlotTest {
 
     @Test
-    fun `操作码与逆向样本一致`() {
+    fun `操作码与协议样本一致`() {
         assertEquals(0x1014, PictureControlSlot.OP_GET_DEVICE_PROP_DESC)
         assertEquals(0x1015, PictureControlSlot.OP_GET_DEVICE_PROP_VALUE)
         assertEquals(0x1016, PictureControlSlot.OP_SET_DEVICE_PROP)

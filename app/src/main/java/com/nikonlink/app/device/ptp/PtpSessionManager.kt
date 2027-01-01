@@ -109,6 +109,10 @@ class PtpSessionManager @Inject constructor(
     private var commandInput: java.io.InputStream? = null
     private var eventOutput: java.io.OutputStream? = null
     private var eventInput: java.io.InputStream? = null
+    /** 建链代际。新一轮连接开始或会话关闭时递增，旧轮次不得安装新 socket。 */
+    private val connectionAttempt = AtomicInteger(0)
+    private val socketStateLock = Any()
+    private val connectingSockets = mutableMapOf<Int, MutableSet<Socket>>()
 
     private val transactionId = AtomicInteger(0)
     private val commandMutex = Mutex()
@@ -260,7 +264,8 @@ class PtpSessionManager @Inject constructor(
      *
      * @param label 区分 command / event 两条通道，便于看出是不是只有某一条被拒
      */
-    private fun connectSocketWithRetry(
+    private suspend fun connectSocketWithRetry(
+        attemptId: Int,
         network: Network?,
         host: String,
         port: Int,
@@ -284,9 +289,19 @@ class PtpSessionManager @Inject constructor(
         while (true) {
             val startedAt = System.currentTimeMillis()
             val socket = createSocket(network)
+            var registered = false
+            var connected = false
             try {
+                if (!registerConnectingSocket(attemptId, socket)) {
+                    throw StaleConnectAttemptException()
+                }
+                registered = true
                 socket.configure()
                 socket.connect(InetSocketAddress(host, port), timeoutMs)
+                if (!isCurrentConnectAttempt(attemptId)) {
+                    throw StaleConnectAttemptException()
+                }
+                connected = true
                 if (attempt > 0) {
                     Timber.tag(TAG).i("connect ok after $attempt retries -> $host:$port")
                     eventLogger.event(
@@ -295,7 +310,10 @@ class PtpSessionManager @Inject constructor(
                     )
                 }
                 return socket
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: java.net.SocketTimeoutException) {
+                if (!isCurrentConnectAttempt(attemptId)) throw StaleConnectAttemptException()
                 runCatching { socket.close() }
                 Timber.tag(TAG).w("connect timeout (no retry) -> $host:$port")
                 eventLogger.event(
@@ -305,6 +323,7 @@ class PtpSessionManager @Inject constructor(
                 )
                 throw e
             } catch (e: java.io.IOException) {
+                if (!isCurrentConnectAttempt(attemptId)) throw StaleConnectAttemptException()
                 runCatching { socket.close() }
                 attempt++
                 val willRetry = attempt < CONNECT_RETRY_MAX
@@ -319,10 +338,52 @@ class PtpSessionManager @Inject constructor(
                     "msg" to e.message, "host" to host, "retry" to willRetry
                 )
                 if (!willRetry) throw e
-                Thread.sleep(CONNECT_RETRY_INTERVAL_MS)
+                delay(CONNECT_RETRY_INTERVAL_MS)
+            } finally {
+                if (registered) unregisterConnectingSocket(attemptId, socket)
+                if (!connected) runCatching { socket.close() }
             }
         }
     }
+
+    private fun isCurrentConnectAttempt(attemptId: Int): Boolean =
+        connectionAttempt.get() == attemptId
+
+    private fun registerConnectingSocket(attemptId: Int, socket: Socket): Boolean =
+        synchronized(socketStateLock) {
+            if (!isCurrentConnectAttempt(attemptId)) return@synchronized false
+            connectingSockets.getOrPut(attemptId) { linkedSetOf() }.add(socket)
+            true
+        }
+
+    private fun unregisterConnectingSocket(attemptId: Int, socket: Socket) {
+        synchronized(socketStateLock) {
+            connectingSockets[attemptId]?.let { sockets ->
+                sockets.remove(socket)
+                if (sockets.isEmpty()) connectingSockets.remove(attemptId)
+            }
+        }
+    }
+
+    private fun installCommandSocket(attemptId: Int, socket: Socket): Boolean =
+        synchronized(socketStateLock) {
+            if (!isCurrentConnectAttempt(attemptId)) return@synchronized false
+            commandSocket = socket
+            commandOutput = socket.getOutputStream()
+            commandInput = socket.getInputStream()
+            true
+        }
+
+    private fun installEventSocket(attemptId: Int, socket: Socket): Boolean =
+        synchronized(socketStateLock) {
+            if (!isCurrentConnectAttempt(attemptId)) return@synchronized false
+            eventSocket = socket
+            eventOutput = socket.getOutputStream()
+            eventInput = socket.getInputStream()
+            true
+        }
+
+    private class StaleConnectAttemptException : IOException("stale PTP connect attempt")
 
     /**
      * 建立 PTP/IP 连接（双 Socket：Command + Event）
@@ -343,8 +404,9 @@ class PtpSessionManager @Inject constructor(
         onWifiConnected: (() -> Unit)? = null
     ): Boolean = withContext(Dispatchers.IO) {
         if (isConnected()) return@withContext true
+        closeSession()
+        val attemptId = connectionAttempt.incrementAndGet()
         try {
-            closeSession()
             isStaSession = staMode
             lastEventAckTimedOut = false
             lastFailPhase = "socket"
@@ -360,7 +422,14 @@ class PtpSessionManager @Inject constructor(
             // 建立 Command 通道
             Timber.tag(TAG).i("phase=connecting host=%s:%d", host, port)
             eventLogger.event("connect", "phase" to "socket", "host" to host, "port" to port, "pairing" to pairingMode)
-            commandSocket = connectSocketWithRetry(network, host, port, label = "command", timeoutOverrideMs = connectTimeoutMs) {
+            val command = connectSocketWithRetry(
+                attemptId,
+                network,
+                host,
+                port,
+                label = "command",
+                timeoutOverrideMs = connectTimeoutMs
+            ) {
                 if (staMode && localAddress != null) {
                     bind(InetSocketAddress(java.net.InetAddress.getByName(localAddress), 0))
                 }
@@ -371,14 +440,16 @@ class PtpSessionManager @Inject constructor(
             }.apply {
                 soTimeout = readTimeout
             }
+            if (!installCommandSocket(attemptId, command)) {
+                command.close()
+                throw StaleConnectAttemptException()
+            }
             // FR-01：TCP 建链完成 —— 漏斗原来只记 INTENT 与 READY，
             // 于是导出的基线里"分阶段耗时"永远是空的，看不出慢在哪一段。
             funnel.stage(com.nikonlink.app.device.connect.ConnFunnel.Stage.TCP, detail = "$host:$port")
             // WiFi 到相机端口的 TCP 连接已建立，此时相机端会进入配对确认界面
             onWifiConnected?.invoke()
-            commandOutput = commandSocket!!.getOutputStream()
-            commandInput = commandSocket!!.getInputStream()
-
+            if (!isCurrentConnectAttempt(attemptId)) throw StaleConnectAttemptException()
             // 发送初始化命令
             Timber.tag(TAG).i("phase=init sending InitCommand")
             lastFailPhase = "init"
@@ -405,6 +476,7 @@ class PtpSessionManager @Inject constructor(
                 _lastInitFailReason.value = failReason
                 // 连接失败回到 DISCONNECTED 而非 ERROR：
                 // ERROR 会被健康检查当成「链路死亡需重建」，触发不必要的重连风暴
+                if (!isCurrentConnectAttempt(attemptId)) throw StaleConnectAttemptException()
                 _sessionState.value = PtpSessionState.DISCONNECTED
                 return@withContext false
             }
@@ -417,18 +489,28 @@ class PtpSessionManager @Inject constructor(
             lastFailPhase = "init_event"
 
             if (staMode) {
-                // 附件参考实现的 STA 稳定窗口；不改 AP 专用引擎或旧调用默认值。
+                // 附件基准实现的 STA 稳定窗口；不改 AP 专用引擎或旧调用默认值。
                 delay(650L)
                 transactionId.set(-1)
             }
             // 建立 Event 通道
             Timber.tag(TAG).i("phase=event connecting")
-            eventSocket = connectSocketWithRetry(network, host, port, label = "event", timeoutOverrideMs = connectTimeoutMs) {
-                // 工作树 kit 移植（参考实现 forced 语义实证）：事件通道绑定到与命令通道
+            val commandLocalAddress = synchronized(socketStateLock) {
+                if (isCurrentConnectAttempt(attemptId)) commandSocket?.localAddress else null
+            }
+            val event = connectSocketWithRetry(
+                attemptId,
+                network,
+                host,
+                port,
+                label = "event",
+                timeoutOverrideMs = connectTimeoutMs
+            ) {
+                // 工作树 kit 移植（基准实现 forced 语义实证）：事件通道绑定到与命令通道
                 // 相同的本地地址，防止双网手机上 event socket 漂到其它网络 —— 两条通道
                 // 源地址不一致时，相机可能在 InitEvent 阶段直接复位连接。
                 val bindEvent = {
-                    commandSocket?.localAddress
+                    commandLocalAddress
                         ?.takeIf { !it.isAnyLocalAddress }
                         ?.let { bind(java.net.InetSocketAddress(it, 0)) }
                 }
@@ -450,8 +532,10 @@ class PtpSessionManager @Inject constructor(
                     readTimeoutMs = readTimeout
                 )
             }
-            eventInput = eventSocket!!.getInputStream()
-            eventOutput = eventSocket!!.getOutputStream()
+            if (!installEventSocket(attemptId, event)) {
+                event.close()
+                throw StaleConnectAttemptException()
+            }
 
             // 发送事件通道初始化请求
             eventOutput!!.write(InitEventRequestPacket(response.sessionId).toBytes())
@@ -463,6 +547,7 @@ class PtpSessionManager @Inject constructor(
             } catch (e: SocketTimeoutException) {
                 // 相机接了 TCP、却对 InitEventRequest 一言不发 —— 与「相机拒绝握手」是两回事，
                 // 给上层一个能区分的原因码，否则用户只能看到笼统的「PTP 握手失败」。
+                if (!isCurrentConnectAttempt(attemptId)) throw StaleConnectAttemptException()
                 lastEventAckTimedOut = true
                 Timber.tag(TAG).e(e, "phase=event timed out after %dms (no InitEventAck)", readTimeout)
                 eventLogger.event("connect", "phase" to "event", "ok" to false, "code" to "event_ack_timeout")
@@ -473,6 +558,7 @@ class PtpSessionManager @Inject constructor(
                 Timber.tag(TAG).e("phase=event FAILED unexpected event init response: $eventResponse")
                 eventLogger.event("connect", "phase" to "event", "ok" to false)
                 // 同 init 阶段：连接失败回 DISCONNECTED，不进 ERROR
+                if (!isCurrentConnectAttempt(attemptId)) throw StaleConnectAttemptException()
                 _sessionState.value = PtpSessionState.DISCONNECTED
                 return@withContext false
             }
@@ -497,7 +583,7 @@ class PtpSessionManager @Inject constructor(
             }
 
             // 会话建立序（工作树 kit 移植，闸 ConnFlags.AP_ZDROP_SESSION）：
-            // 开 = 参考实现诊断实证序：OpenSession(随机会话号) → GetDeviceInfo。
+            // 开 = 基准实现诊断实证序：OpenSession(随机会话号) → GetDeviceInfo。
             //   随机会话号避免与相机残留会话冲突（固定 1 时，上一条粗暴断开的会话
             //   可能仍占着 1 号，导致 OpenSession 被拒/复位）。
             // 关 = Fix P0-2 序（默认，逐位等价现状）：GetDeviceInfo → OpenSession(固定 1)，
@@ -590,7 +676,7 @@ class PtpSessionManager @Inject constructor(
             // OpenSession 后用 Nikon CheckEvent (0x90C7) 排空一次，
             // 清除相机缓存的旧事件，避免干扰后续异步事件监听。
             // 命名订正：这里调的是 CheckEvent（标准 PTP 里它只问「有没有事件」），
-            // 不是带事务号回取事件体的 GetEventEx（ZTransfer 声称是 0x9714）——
+            // 不是带事务号回取事件体的 GetEventEx（内置滤镜规范 声称是 0x9714）——
             // 旧注释写成 GetEventEx 会让人以为我们已经取过事件体。要不要换码由
             // PRD v2.5 FR-15② 的真机探测决定，本行不改行为。
             runCatching {
@@ -604,8 +690,11 @@ class PtpSessionManager @Inject constructor(
             // 与心跳的 30s 判死窗口形成双保险，避免半开连接下永久挂起
             eventSocket?.soTimeout = EVENT_READ_TIMEOUT_MS
             partialExSticky = false
-            connectGeneration++
-            _sessionState.value = PtpSessionState.CONNECTED
+            synchronized(socketStateLock) {
+                if (!isCurrentConnectAttempt(attemptId)) throw StaleConnectAttemptException()
+                connectGeneration++
+                _sessionState.value = PtpSessionState.CONNECTED
+            }
             startKeepAlive()
             startEventListener()
 
@@ -615,14 +704,19 @@ class PtpSessionManager @Inject constructor(
             true
         } catch (e: CancellationException) {
             throw e
+        } catch (_: StaleConnectAttemptException) {
+            Timber.tag(TAG).d("Ignoring stale PTP connect attempt $attemptId")
+            false
         } catch (e: Exception) {
             Timber.tag(TAG).e(e, "Connection failed")
             // 连接异常回 DISCONNECTED（ERROR 只留给 markLinkError 的运行期链路死亡）
-            _sessionState.value = PtpSessionState.DISCONNECTED
-            closeSession()
+            if (isCurrentConnectAttempt(attemptId)) {
+                _sessionState.value = PtpSessionState.DISCONNECTED
+                closeSession()
+            }
             false
         } finally {
-            if (!isConnected()) closeSession()
+            if (isCurrentConnectAttempt(attemptId) && !isConnected()) closeSession()
         }
     }
 
@@ -675,6 +769,8 @@ class PtpSessionManager @Inject constructor(
                         )
                     }
                     finalResp
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Timber.tag(TAG).e(e, "Command failed: op=0x${operationCode.toString(16)}")
                     CommandResponsePacket(txId, PtpConstants.RESPONSE_GENERAL_ERROR)
@@ -845,6 +941,8 @@ class PtpSessionManager @Inject constructor(
                         )
                         PtpDataResult.Failure(finalResponse)
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Timber.tag(TAG).e(e, "Data command failed: op=0x${operationCode.toString(16)}")
                     PtpDataResult.Failure(CommandResponsePacket(txId, PtpConstants.RESPONSE_GENERAL_ERROR))
@@ -916,6 +1014,8 @@ class PtpSessionManager @Inject constructor(
                         )
                     }
                     finalResp
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Timber.tag(TAG).e(e, "Data-out command failed: op=0x${operationCode.toString(16)}")
                     CommandResponsePacket(txId, PtpConstants.RESPONSE_GENERAL_ERROR)
@@ -1218,6 +1318,8 @@ class PtpSessionManager @Inject constructor(
                     // 等待响应
                     val response = PtpPacket.fromStream(commandInput!!)
                     (response as? CommandResponsePacket)?.isOk ?: false
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Timber.tag(TAG).e(e, "Set prop failed: 0x${propCode.toString(16)}")
                     false
@@ -1260,18 +1362,22 @@ class PtpSessionManager @Inject constructor(
     }
 
     private fun closeSockets() {
-        try {
-            commandSocket?.close()
-        } catch (_: Exception) {}
-        try {
-            eventSocket?.close()
-        } catch (_: Exception) {}
-        commandSocket = null
-        eventSocket = null
-        commandOutput = null
-        commandInput = null
-        eventOutput = null
-        eventInput = null
+        val sockets = synchronized(socketStateLock) {
+            // 先递增代际并摘出所有连接中的临时 socket，再摘出已安装 socket。
+            // 这样 closeSession 与新一轮 connect 不会交错成“新 socket 刚安装就被旧轮次关闭”。
+            connectionAttempt.incrementAndGet()
+            val pending = connectingSockets.values.flatten()
+            connectingSockets.clear()
+            val active = listOfNotNull(commandSocket, eventSocket)
+            commandSocket = null
+            eventSocket = null
+            commandOutput = null
+            commandInput = null
+            eventOutput = null
+            eventInput = null
+            (pending + active).toSet()
+        }
+        sockets.forEach { socket -> runCatching { socket.close() } }
     }
 
     fun isConnected(): Boolean = _sessionState.value == PtpSessionState.CONNECTED

@@ -67,7 +67,7 @@ class LiveViewManager @Inject constructor(
          * 我们每取一帧就空等 66ms，空口一闲，驱动就进省电，
          * 下一帧的请求要等下一个 DTIM 才被发出去，白吃 100~300ms。
          *
-         * 参考实现（用户指定的开源项目）取的正是连续拉取：`delay(frame == null ? 100 : 10)`。
+         * 基准实现（用户指定的开源项目）取的正是连续拉取：`delay(frame == null ? 100 : 10)`。
          * 这里按同一思路把 AP 的空档压到 8ms：链路持续有流量，射频不进省电，
          * 帧率就回到相机实际出帧能力上。相机回重复帧时由 [isSameFrame] 挡掉，
          * 不会因为拉得快而多做解码。
@@ -77,7 +77,7 @@ class LiveViewManager @Inject constructor(
         private const val AP_FRAME_INTERVAL_MS = 8L
 
         /**
-         * AP 侧**没拿到帧**时的退避档（对齐参考实现 `delay(frame == null ? 100 : 10)` 的后半句）。
+         * AP 侧**没拿到帧**时的退避档（对齐基准实现 `delay(frame == null ? 100 : 10)` 的后半句）。
          *
          * 2026-10-19 那轮只落地了「拿到帧 8ms」，没落地「拿不到退到 100ms」，
          * 于是相机忙碌（0x2019 DeviceBusy / 0xA004）或本轮无新帧时，我们按 8ms 猛敲 0x9203：
@@ -464,7 +464,7 @@ class LiveViewManager @Inject constructor(
                 }
                 // 启动 LiveView 前先设置 Nikon 图像配置 0xD1AC=3，
                 // 否则相机可能不输出 JPEG 帧。
-                // AP 是例外（闸门 AP_LV_PROFILE_ALIGN）：参考实现
+                // AP 是例外（闸门 AP_LV_PROFILE_ALIGN）：基准实现
                 // （_ref/NikonLink PtpIpClient.startLiveView）全程不写这个属性，AP 监看依然流畅，
                 // 而我们这里无条件写 3，且 3 的档位语义从未真机标定过。若 3 是较大档位，
                 // 等于我们主动把每帧字节数抬上去 —— 相机热点只有 2.4GHz，STA 走路由器，
@@ -473,7 +473,7 @@ class LiveViewManager @Inject constructor(
                 val skipProfileWrite = isApChannel() &&
                     connFlags.isEnabled(com.nikonlink.app.device.connect.ConnFlags.AP_LV_PROFILE_ALIGN)
                 if (skipProfileWrite) {
-                    Timber.tag(TAG).i("LiveView image profile 0xD1AC write skipped (AP, 对齐参考实现)")
+                    Timber.tag(TAG).i("LiveView image profile 0xD1AC write skipped (AP, 对齐基准实现)")
                     eventLogger.event("lv_profile_write", "code" to "0xD1AC", "written" to false)
                 } else runCatching {
                     val profileOk = ch.setDevicePropValue(
@@ -973,7 +973,7 @@ class LiveViewManager @Inject constructor(
     /**
      * 解析帧头几何与 AF 状态，并把相机真实 AF 区域发布给监看页。
      *
-     * 与逆向实现的差异修正：旧版只在「触摸后 4 秒窗口」内回显，且跳过
+     * 与基准实现的差异修正：旧版只在「触摸后 4 秒窗口」内回显，且跳过
      * `focusDrive != 0` 的帧。相机恰恰可能在 AF 驱动期间才把最终区域写进帧头，
      * 驱动结束后又清空，于是永远读不到回显、框停留在点击位置。
      * 现在改为：命令下发后的 settle 窗口内先抑制旧值，之后**每帧**都可以回显。
@@ -1422,7 +1422,7 @@ class LiveViewManager @Inject constructor(
      * AP 侧帧间隔：连续拉取档（闸门 [ConnFlags.AP_LV_CONTINUOUS_PULL]）或 66ms 档。
      *
      * 连续拉取分两档 —— 拿到帧 8ms、没拿到帧退到 [AP_EMPTY_FRAME_INTERVAL_MS]，
-     * 与参考实现的 `delay(frame == null ? 100 : 10)` 同形。
+     * 与基准实现的 `delay(frame == null ? 100 : 10)` 同形。
      */
     private fun apFrameIntervalMs(frameArrived: Boolean): Long =
         if (isApChannel() &&

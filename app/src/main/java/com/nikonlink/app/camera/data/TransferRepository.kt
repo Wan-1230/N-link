@@ -1,72 +1,99 @@
 package com.nikonlink.app.camera.data
 
+import android.content.ContentUris
+import android.content.Context
+import android.net.Uri
+import android.provider.MediaStore
+import com.nikonlink.app.camera.gallery.CameraFile
 import com.nikonlink.app.shared.data.TransferHistoryDao
 import com.nikonlink.app.shared.data.TransferRecord
-import com.nikonlink.app.shared.data.deleteByHandlesBatch
-import kotlinx.coroutines.flow.Flow
-import timber.log.Timber
+import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.withContext
+import timber.log.Timber
 
-/**
- * 传输数据仓库
- * PRD 2.1: 传输历史 - 记录已传输文件，避免重复下载
- * PRD 4.3: data/repository 数据仓库层
- */
+private const val QUERY_CHUNK = 400
+
 @Singleton
 class TransferRepository @Inject constructor(
-    private val transferHistoryDao: TransferHistoryDao
+    private val transferHistoryDao: TransferHistoryDao,
+    @ApplicationContext private val context: Context
 ) {
-    companion object {
-        private const val TAG = "TransferRepo"
-    }
-
-    /** 获取全部传输历史 */
+    /** 含升级前无法确认来源的历史。相册及分享只使用已核验的副本。 */
     fun getHistory(): Flow<List<TransferRecord>> = transferHistoryDao.getAll()
 
-    /** 检查文件是否已传输（避免重复下载） */
-    suspend fun isAlreadyTransferred(fileHandle: Int): Boolean {
-        return transferHistoryDao.isTransferred(fileHandle)
+    fun observeLocalCopies(): Flow<Map<String, TransferRecord>> =
+        getHistory().map { rows -> verifiedCopies(rows) }.flowOn(Dispatchers.IO)
+
+    suspend fun localCopies(files: List<CameraFile>): Map<String, TransferRecord> {
+        val keys = files.mapNotNull { it.historyKey }.distinct()
+        val rows = keys.chunked(QUERY_CHUNK).flatMap { transferHistoryDao.findCompleted(it) }
+        return withContext(Dispatchers.IO) { verifiedCopies(rows) }
     }
 
-    /** 记录传输完成 */
-    suspend fun recordTransfer(
-        fileHandle: Int,
-        fileName: String,
-        fileSize: Long,
-        localPath: String,
-        status: String = "completed"
-    ) {
+    suspend fun recordTransfer(file: CameraFile, localPath: String, localSize: Long) {
         transferHistoryDao.insert(
             TransferRecord(
-                fileHandle = fileHandle,
-                fileName = fileName,
-                fileSize = fileSize,
+                fileHandle = file.handle,
+                fileName = file.fileName,
+                fileSize = file.size,
                 localPath = localPath,
-                status = status
+                photoKey = file.historyKey,
+                localSize = localSize
             )
         )
-        Timber.tag(TAG).d("Recorded transfer: $fileName ($status)")
     }
 
-    /**
-     * 全部已完成的传输记录（含 localPath / fileName / fileSize）。
-     * 供「本地文件已删除 → 状态恢复为未下载」的自愈校验使用。
-     */
     suspend fun getCompletedRecords(): List<TransferRecord> = transferHistoryDao.getCompletedRecords()
 
-    /**
-     * 批量回收传输记录（用户删除本地文件后调用）。
-     * 删除记录 = 相机照片页该张不再显示「已下载」角标、在「未下载」筛选下重新出现。
-     *
-     * v1.3.0 说明：本类原有 `cleanOldRecords()`（按时间清理最近 30 天外的记录）已废弃——
-     * 时间口径会让下载满 30 天的照片**无端丢失「已下载」状态**（文件还在手机里，
-     * App 里角标却消失了）。新口径只看事实：本地文件确实不存在了才回收记录，
-     * 由 `TransferViewModel.reconcileWithLocalMedia()` 比对媒体库后调用本方法。
-     */
-    suspend fun removeTransfers(handles: List<Int>) {
-        if (handles.isEmpty()) return
-        transferHistoryDao.deleteByHandlesBatch(handles)
-        Timber.tag(TAG).d("Removed ${handles.size} transfer records")
+    suspend fun removeTransferRecords(recordIds: List<Long>) {
+        recordIds.distinct().chunked(QUERY_CHUNK).forEach { transferHistoryDao.deleteByIds(it) }
+    }
+
+    /** 按实际 URI 核对文件，兼容重名自动改名、压缩和 Download 目录。权限不足时保留历史。 */
+    private fun verifiedCopies(rows: List<TransferRecord>): Map<String, TransferRecord> {
+        val valid = mutableMapOf<String, TransferRecord>()
+        val media = mutableMapOf<Uri, MutableMap<Long, TransferRecord>>()
+        for (row in rows) {
+            val key = row.photoKey ?: continue
+            if (row.status != "completed" || (row.localSize ?: 0L) <= 0) continue
+            val uri = Uri.parse(row.localPath)
+            if (uri.scheme == "content" && uri.authority == MediaStore.AUTHORITY) {
+                val id = uri.lastPathSegment?.toLongOrNull() ?: continue
+                media.getOrPut(ContentUris.removeId(uri)) { mutableMapOf() }[id] = row
+            } else if (uri.scheme == "file" || row.localPath.startsWith("/")) {
+                val file = File(uri.path ?: continue)
+                if (file.isFile && file.canRead() && file.length() == row.localSize) valid[key] = row
+            }
+        }
+        for ((collection, records) in media) {
+            for (chunk in records.keys.chunked(QUERY_CHUNK)) {
+                val ids = chunk.map { it.toString() }.toTypedArray()
+                val columns = arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.SIZE)
+                val selection = "_id IN (${ids.joinToString { "?" }}) AND is_pending = 0"
+                try {
+                    val cursor = context.contentResolver.query(collection, columns, selection, ids, null)
+                    if (cursor != null) {
+                        cursor.use {
+                            while (it.moveToNext()) {
+                                val record = records[it.getLong(0)] ?: continue
+                                if (it.getLong(1) == record.localSize) {
+                                    valid[checkNotNull(record.photoKey)] = record
+                                }
+                            }
+                        }
+                    }
+                } catch (e: RuntimeException) {
+                    Timber.tag("TransferRepo").w(e, "Cannot verify local copies")
+                }
+            }
+        }
+        return valid
     }
 }

@@ -237,7 +237,7 @@ final class TcpSocket: @unchecked Sendable {
 
     /// 不返回值的版本（写操作常用）。
     func runVoid(_ body: @escaping @Sendable () throws -> Void) async throws {
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, any Error>) in
             queue.async {
                 do { try body(); cont.resume() }
                 catch { cont.resume(throwing: error) }

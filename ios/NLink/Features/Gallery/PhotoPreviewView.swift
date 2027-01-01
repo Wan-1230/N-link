@@ -281,8 +281,8 @@ struct PhotoPreviewView: View {
     // MARK: - 进度条
 
     private func downloadProgress(for file: CameraFile) -> (received: Int64, total: Int64)? {
-        guard case .downloading(let handle, let received, let total) = env.transfer.state,
-              handle == file.handle, total > 0 else { return nil }
+        guard case .downloading(let identity, let received, let total) = env.transfer.state,
+              identity == file.identityKey, total > 0 else { return nil }
         return (received, total)
     }
 

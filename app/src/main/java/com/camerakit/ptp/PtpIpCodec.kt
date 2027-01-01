@@ -113,7 +113,7 @@ object PtpIpCodec {
     fun cancelPayload(transId: Int): ByteArray =
         ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(transId).array()
 
-    // ---------------- 解包 ----------------
+    // ---------------- 样本解析 ----------------
 
     /** 读取一个完整包；长度越界（<8 或 >32MB）抛 [PtpProtocolException]。 */
     fun readPacket(input: InputStream): Packet {

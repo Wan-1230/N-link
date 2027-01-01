@@ -19,6 +19,7 @@
 //
 
 import Foundation
+import Combine
 import Network
 
 /// 发现到的相机候选。

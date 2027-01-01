@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.NLink.Studio" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/studio_launch</item>
+        <item name="android:colorAccent">#FFC400</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:fontFamily">sans-serif</item>
+    </style>
+    <color name="studio_launch">#F4F3EF</color>
+</resources>
