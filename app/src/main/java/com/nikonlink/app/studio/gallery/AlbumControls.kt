@@ -202,7 +202,7 @@ internal fun AlbumToolbar(
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             val labels = buildList {
-                if (!isMarked && filter != PhotoFilter.ALL) add(filter.label)
+                if (camera && (filter == PhotoFilter.PROTECTED || filter == PhotoFilter.PROTECTED_ONLY)) add(filter.label)
                 if (!isMarked && mediaScope != AlbumMediaScope.ALL) add(mediaScope.pillLabel)
                 if (!isMarked && mediaScope != AlbumMediaScope.VIDEOS && formatScope != AlbumFormatScope.ALL) add(formatScope.pillLabel)
                 if (camera && hide || isMarked && skip) add("未下载")
@@ -266,14 +266,67 @@ internal fun AlbumToolbar(
                     )
                 }
             } else {
-                PhotoFilter.entries.forEach { type ->
-                    val label = when (type) {
-                        PhotoFilter.PROTECTED -> if (camera && protected.shown) "${protected.label}（保护或评级）" else null
-                        PhotoFilter.PROTECTED_ONLY -> if (camera) protectedOnly.label else null
-                        else -> type.label
+                // 筛选与外露正交胶囊保持单一真源：快捷预设直接映射到 (mediaScope, formatScope)，相机保护态保留在 PhotoFilter
+                val isProtectFilter = filter == PhotoFilter.PROTECTED || filter == PhotoFilter.PROTECTED_ONLY
+                AlbumChoice(
+                    label = "全部文件",
+                    selected = !isProtectFilter && mediaScope == AlbumMediaScope.ALL && formatScope == AlbumFormatScope.ALL,
+                ) {
+                    transfer.setPhotoFilter(PhotoFilter.ALL)
+                    onMediaScope(AlbumMediaScope.ALL)
+                    onFormatScope(AlbumFormatScope.ALL)
+                    onDay(null)
+                }
+                AlbumChoice(
+                    label = "仅照片",
+                    selected = !isProtectFilter && mediaScope == AlbumMediaScope.PHOTOS && formatScope == AlbumFormatScope.ALL,
+                ) {
+                    transfer.setPhotoFilter(PhotoFilter.ALL)
+                    onMediaScope(AlbumMediaScope.PHOTOS)
+                    onFormatScope(AlbumFormatScope.ALL)
+                    onDay(null)
+                }
+                AlbumChoice(
+                    label = "仅 RAW",
+                    selected = !isProtectFilter && mediaScope == AlbumMediaScope.PHOTOS && formatScope == AlbumFormatScope.RAW,
+                ) {
+                    transfer.setPhotoFilter(PhotoFilter.ALL)
+                    onMediaScope(AlbumMediaScope.PHOTOS)
+                    onFormatScope(AlbumFormatScope.RAW)
+                    onDay(null)
+                }
+                AlbumChoice(
+                    label = "仅 JPG",
+                    selected = !isProtectFilter && mediaScope == AlbumMediaScope.PHOTOS && formatScope == AlbumFormatScope.JPG,
+                ) {
+                    transfer.setPhotoFilter(PhotoFilter.ALL)
+                    onMediaScope(AlbumMediaScope.PHOTOS)
+                    onFormatScope(AlbumFormatScope.JPG)
+                    onDay(null)
+                }
+                AlbumChoice(
+                    label = "仅视频",
+                    selected = !isProtectFilter && mediaScope == AlbumMediaScope.VIDEOS,
+                ) {
+                    transfer.setPhotoFilter(PhotoFilter.ALL)
+                    onMediaScope(AlbumMediaScope.VIDEOS)
+                    onDay(null)
+                }
+                if (camera && protected.shown) {
+                    AlbumChoice(
+                        label = "${protected.label}（保护或评级）",
+                        selected = filter == PhotoFilter.PROTECTED,
+                    ) {
+                        transfer.setPhotoFilter(if (filter == PhotoFilter.PROTECTED) PhotoFilter.ALL else PhotoFilter.PROTECTED)
+                        onDay(null)
                     }
-                    if (label != null) AlbumChoice(label, type == filter) {
-                        transfer.setPhotoFilter(type)
+                }
+                if (camera) {
+                    AlbumChoice(
+                        label = protectedOnly.label,
+                        selected = filter == PhotoFilter.PROTECTED_ONLY,
+                    ) {
+                        transfer.setPhotoFilter(if (filter == PhotoFilter.PROTECTED_ONLY) PhotoFilter.ALL else PhotoFilter.PROTECTED_ONLY)
                         onDay(null)
                     }
                 }

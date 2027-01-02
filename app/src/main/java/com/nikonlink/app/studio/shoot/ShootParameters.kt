@@ -178,6 +178,8 @@ internal fun ShootInlineDetentDial(
         panel == ShootPanel.Aperture && !params.apertureRangeFromLens -> "通用档位"
         else -> null
     }
+    val currentCanWrite by rememberUpdatedState(canWrite)
+    val currentValues by rememberUpdatedState(values)
     val shape = MochiRoundedRectangle(18.dp)
     Box(
         modifier = Modifier
@@ -188,28 +190,30 @@ internal fun ShootInlineDetentDial(
             .border(0.75.dp, Color.White.copy(alpha = 0.10f), shape)
             .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
-        NLinkHorizontalDetentDial(
-            title = panel.title,
-            items = labels,
-            selectedIndex = selectedIndex,
-            onSelect = { idx ->
-                if (!canWrite) return@NLinkHorizontalDetentDial
-                val raw = values.getOrNull(idx) ?: return@NLinkHorizontalDetentDial
-                if (actual.rawValue == raw) return@NLinkHorizontalDetentDial
-                session.changeParameters { manager ->
-                    val sent = when (panel) {
-                        ShootPanel.Aperture -> manager.setAperture(raw)
-                        ShootPanel.Shutter -> manager.setShutterSpeed(raw)
-                        else -> manager.setIso(raw)
+        key(panel) {
+            NLinkHorizontalDetentDial(
+                title = panel.title,
+                items = labels,
+                selectedIndex = selectedIndex,
+                onSelect = { idx ->
+                    if (!currentCanWrite) return@NLinkHorizontalDetentDial
+                    val raw = currentValues.getOrNull(idx) ?: return@NLinkHorizontalDetentDial
+                    if (flow.value.rawValue == raw) return@NLinkHorizontalDetentDial
+                    session.changeParameters { manager ->
+                        val sent = when (panel) {
+                            ShootPanel.Aperture -> manager.setAperture(raw)
+                            ShootPanel.Shutter -> manager.setShutterSpeed(raw)
+                            else -> manager.setIso(raw)
+                        }
+                        confirmParameter(sent, flow.value, raw)
                     }
-                    confirmParameter(sent, flow.value, raw)
-                }
-            },
-            onClose = onClose,
-            subtitle = subtitle,
-            trailingActionLabel = if (panel == ShootPanel.Shutter) "手输/B门" else "手输",
-            onTrailingAction = onOpenFullSheet,
-        )
+                },
+                onClose = onClose,
+                subtitle = subtitle,
+                trailingActionLabel = if (panel == ShootPanel.Shutter) "手输/B门" else "手输",
+                onTrailingAction = onOpenFullSheet,
+            )
+        }
     }
 }
 

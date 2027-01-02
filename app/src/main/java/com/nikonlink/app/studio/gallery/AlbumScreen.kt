@@ -93,11 +93,19 @@ fun AlbumScreen(
     }
     val hidden = if (isMarked && skip || source == AlbumSource.CAMERA && hide) hiddenKeys else emptySet()
 
-    LaunchedEffect(source, visible, raw, if (isMarked) records else null, local.files, online, hidden, filter, mediaScope, formatScope, sort, day, bursts) {
+    LaunchedEffect(source, visible, raw, if (isMarked) records else null, local.files, online, hidden, filter, mediaScope, formatScope, sort, day, bursts, media.pairsEnabled) {
         val files = local.files
+        val pairsEnabled = media.pairsEnabled
         data = withContext(Dispatchers.Default) {
-            val baseFiltered = when {
-                isLocal -> sortCameraFiles(files.filter(filter::matches), sort)
+            // 统一筛选管线：先在原始集合上应用保护/未下载/正交媒体×格式筛选，再执行 RAW+JPEG 配对与排序，
+            // 避免旧 PhotoFilter 或先配对后筛选导致「仅 JPG」/「仅视频」误清空。
+            val effectiveProtectOnly = source == AlbumSource.CAMERA &&
+                (filter == PhotoFilter.PROTECTED || filter == PhotoFilter.PROTECTED_ONLY)
+            val filtered = when {
+                isLocal -> {
+                    val kept = files.filter { matchesOrthogonalAlbumFilter(it, mediaScope, formatScope) }
+                    sortCameraFiles(kept, sort)
+                }
                 isMarked && !online && raw.isEmpty() -> records.asSequence().map { it.albumFile() }
                     .distinctBy { it.handle }.filterNot { it.transferKey in hidden }.toList()
                 isMarked -> {
@@ -105,13 +113,19 @@ fun AlbumScreen(
                     visible.filter { PhotoMarkKeys.keyOf(it) in keys && it.transferKey !in hidden }
                 }
                 else -> {
-                    val cameraHandles = raw.mapTo(hashSetOf()) { it.handle }
-                    visible.filter { it.handle in cameraHandles && it.transferKey !in hidden }
+                    val kept = raw.filter { item ->
+                        item.transferKey !in hidden &&
+                            (!effectiveProtectOnly || filter.matches(item)) &&
+                            matchesOrthogonalAlbumFilter(item, mediaScope, formatScope)
+                    }
+                    val merged = if (pairsEnabled) {
+                        RawJpegPairing.applyMerge(kept, RawJpegPairing.plan(kept))
+                    } else {
+                        kept
+                    }
+                    sortCameraFiles(merged, sort)
                 }
             }
-            // 正交媒体 × 格式筛选：支持「全部（照片+视频）且 照片仅 RAW」等组合，不互相强制覆盖
-            val filtered = if (isMarked) baseFiltered
-                else baseFiltered.filter { matchesOrthogonalAlbumFilter(it, mediaScope, formatScope) }
             AlbumGridData(filtered, source, sort, day, bursts)
         }
         prepared = true
@@ -317,6 +331,7 @@ fun AlbumScreen(
                             AlbumGrid(
                                 data, grid, transfer, media, source, online, selecting, selection, marked, savedHandles,
                                 this@SharedTransitionLayout, visibility,
+                                extraBottomClearance = if (selecting || queuePillText != null) 88.dp else 16.dp,
                                 onSelect = { selecting = true },
                                 onOpen = { index ->
                                     previewKey = data.files[index].albumKey()

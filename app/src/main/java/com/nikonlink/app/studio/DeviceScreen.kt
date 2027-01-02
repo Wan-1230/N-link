@@ -335,7 +335,16 @@ private fun CameraHero(
         label = "HeroCardStyle",
     ) { activeStyle ->
         when (activeStyle) {
-            NLinkHeroCardStyle.GALLERY -> GalleryHeroCard(link, name, activeStyle, onCycleStyle, onAction)
+            NLinkHeroCardStyle.GALLERY -> GalleryHeroCard(
+                link = link,
+                name = name,
+                batteryText = batteryText,
+                storageText = storageText,
+                shutterText = shutterText,
+                style = activeStyle,
+                onCycleStyle = onCycleStyle,
+                onAction = onAction,
+            )
             NLinkHeroCardStyle.INSTRUMENT -> NikonCameraHeroCard(
                 cameraName = name,
                 channelTag = channelTag,
@@ -382,7 +391,11 @@ private fun MixedStudioHeroCard(
     onCycleStyle: () -> Unit,
     onAction: () -> Unit,
 ) {
-    val accent = MaterialTheme.colorScheme.primary
+    val accent = com.nikonlink.app.ui.mochi.resolveDarkSurfaceAccent(
+        LocalNLinkAppearance.current.palette,
+        MochiTheme.colorScheme,
+    )
+    val onAccent = com.nikonlink.app.ui.mochi.resolveDarkSurfaceOnAccent(accent)
     val statusDot = when {
         link.online -> InstrumentConnectedGreen
         link.busy -> accent
@@ -495,7 +508,7 @@ private fun MixedStudioHeroCard(
                 val hubContent = when {
                     link.online -> InstrumentConnectedGreen
                     link.busy -> InstrumentRecordRed
-                    else -> MaterialTheme.colorScheme.onPrimary
+                    else -> onAccent
                 }
                 Box(
                     modifier = Modifier
@@ -588,12 +601,12 @@ private fun HeroStyleChip(
 ) {
     Row(
         modifier = modifier
-            .height(26.dp)
+            .heightIn(min = 26.dp)
             .clip(MochiCapsule)
             .background(Color.White.copy(alpha = 0.10f))
             .mochiPressDeform()
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 10.dp)
+            .padding(horizontal = 10.dp, vertical = 4.dp)
             .semantics { contentDescription = "切换卡片外观：${style.label}" },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -603,6 +616,8 @@ private fun HeroStyleChip(
             text = style.label,
             style = MochiTheme.textStyles.labelSmall.emphasized(),
             color = InstrumentOnSurface.copy(alpha = 0.90f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -611,11 +626,18 @@ private fun HeroStyleChip(
 private fun GalleryHeroCard(
     link: CameraLink,
     name: String,
+    batteryText: String,
+    storageText: String,
+    shutterText: String,
     style: NLinkHeroCardStyle,
     onCycleStyle: () -> Unit,
     onAction: () -> Unit,
 ) {
-    val accent = MaterialTheme.colorScheme.primary
+    val accent = com.nikonlink.app.ui.mochi.resolveDarkSurfaceAccent(
+        LocalNLinkAppearance.current.palette,
+        MochiTheme.colorScheme,
+    )
+    val onAccent = com.nikonlink.app.ui.mochi.resolveDarkSurfaceOnAccent(accent)
     Column(
         Modifier.fillMaxWidth().clip(MochiRoundedRectangle(26.dp)).background(Color(0xFF101113)),
     ) {
@@ -649,6 +671,22 @@ private fun GalleryHeroCard(
                 onClick = onCycleStyle,
                 modifier = Modifier.align(Alignment.TopEnd).padding(14.dp),
             )
+            if (link.online && (batteryText != "—" || storageText != "—" || shutterText != "—")) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .clip(MochiCapsule)
+                        .background(Color.Black.copy(alpha = 0.56f))
+                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("电量 $batteryText", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                    Text("存储 $storageText", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                    Text("快门 $shutterText", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                }
+            }
         }
         BoxWithConstraints(
             Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, top = 4.dp, bottom = 16.dp)
@@ -666,7 +704,7 @@ private fun GalleryHeroCard(
                     Button(
                         onClick = onAction,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = if (link.busy) Color(0xFF36383C) else accent, contentColor = MaterialTheme.colorScheme.onPrimary),
+                        colors = ButtonDefaults.buttonColors(containerColor = if (link.busy) Color(0xFF36383C) else accent, contentColor = if (link.busy) Color.White else onAccent),
                         contentPadding = PaddingValues(horizontal = 17.dp, vertical = 10.dp),
                     ) {
                         Text(actionLabel, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
@@ -680,7 +718,7 @@ private fun GalleryHeroCard(
                     Button(
                         onClick = onAction,
                         modifier = Modifier.heightIn(min = 48.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = if (link.busy) Color(0xFF36383C) else accent, contentColor = MaterialTheme.colorScheme.onPrimary),
+                        colors = ButtonDefaults.buttonColors(containerColor = if (link.busy) Color(0xFF36383C) else accent, contentColor = if (link.busy) Color.White else onAccent),
                         contentPadding = PaddingValues(horizontal = 17.dp, vertical = 10.dp),
                     ) {
                         Text(actionLabel, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)

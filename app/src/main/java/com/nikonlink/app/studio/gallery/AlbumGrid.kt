@@ -159,6 +159,7 @@ internal fun AlbumGrid(
     downloaded: Set<Int>,
     transition: SharedTransitionScope,
     visibility: AnimatedVisibilityScope,
+    extraBottomClearance: androidx.compose.ui.unit.Dp = 16.dp,
     onSelect: () -> Unit,
     onOpen: (Int) -> Unit,
     toolbar: @Composable () -> Unit,
@@ -197,7 +198,7 @@ internal fun AlbumGrid(
         columns = GridCells.Adaptive(96.dp),
         state = state,
         modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp).albumDrag(state, data, transfer, onSelect),
-        contentPadding = PaddingValues(bottom = bottomClearance + 88.dp),
+        contentPadding = PaddingValues(bottom = bottomClearance + extraBottomClearance),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {

@@ -1,6 +1,8 @@
 package com.nikonlink.app.studio
 
+import androidx.annotation.Keep
 import com.google.gson.Gson
+import com.google.gson.annotations.SerializedName
 import com.nikonlink.app.camera.gallery.CameraFile
 import com.nikonlink.app.camera.gallery.CameraFileFormat
 import com.nikonlink.app.camera.gallery.PreviewShareExporter.ExportOptions
@@ -14,16 +16,22 @@ import com.nikonlink.app.camera.gallery.export.LutStore
 import com.nikonlink.app.camera.gallery.export.WatermarkSpec
 import com.nikonlink.app.camera.share.ShareDraft
 import java.io.File
+import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /**
- * 为单张照片生成稳定身份键，用于双层编辑历史的持久化与恢复：
- * - 相机照片：按句柄与文件名绑定；
- * - 本地照片：优先按持久化 URI 绑定，确保跨 Tab / 重启应用后都能准确命中该照片。
+ * 为单张照片生成与易变对象句柄解耦的稳定身份键，用于双层编辑历史的持久化与恢复：
+ * - 相机照片：按文件名 + 文件大小 + 拍摄时间 + 存储槽位绑定，换卡/换机身句柄复用不会串图；
+ * - 本地照片：优先按持久化 URI 绑定；若由相机照片离线转本地打开，可通过 [ColorEditHistoryStore.recipeFor] 复用原配方。
  */
-internal fun photoEditKey(item: ShareDraft.ShareItem): String = when {
-    item.cameraFile != null -> "camera:${item.cameraFile.handle}:${item.fileName}"
-    !item.localUri.isNullOrBlank() -> "local:${item.localUri}"
-    else -> "file:${item.fileName}:${item.size}"
+internal fun photoEditKey(item: ShareDraft.ShareItem): String {
+    val cf = item.cameraFile
+    return when {
+        cf != null -> "camera:${cf.fileName}:${cf.size}:${cf.captureTimeMillis ?: 0L}:${cf.storageId}"
+        !item.localUri.isNullOrBlank() -> "local:${item.localUri}"
+        else -> "file:${item.fileName}:${item.size}"
+    }
 }
 
 /**
@@ -55,6 +63,21 @@ internal class PhotoUndoTimeline(
         return true
     }
 
+    /** 连续拖动滑杆时的时间窗口合并：替换栈顶而不是为每次微小偏移消耗撤销步数。 */
+    fun replaceCurrent(next: PublishEdits): Boolean {
+        if (next == snapshots[cursor]) return false
+        while (snapshots.lastIndex > cursor) {
+            snapshots.removeAt(snapshots.lastIndex)
+        }
+        if (cursor == 0) {
+            snapshots.add(next)
+            cursor = snapshots.lastIndex
+        } else {
+            snapshots[cursor] = next
+        }
+        return true
+    }
+
     fun undo(): PublishEdits? {
         if (!canUndo) return null
         cursor--
@@ -70,38 +93,43 @@ internal class PhotoUndoTimeline(
 
 /**
  * 单张照片的可持久化完整调色/出片参数快照（Layer 1 落盘载体）。
+ * 所有字段均使用显式 [SerializedName] + [Keep]，避免 release R8 混淆破坏历史文件兼容。
  */
+@Keep
 internal data class SavedPhotoRecipe(
-    val qualityName: String = PublishQuality.STANDARD.name,
-    val keepGps: Boolean = false,
-    val fastStart: Boolean = false,
-    val cropAspect: String = CropMath.Aspect.FREE.name,
-    val cropPortrait: Boolean = false,
-    val cropX: Float = 0.5f,
-    val cropY: Float = 0.5f,
-    val cropWidth: Float = 1f,
-    val cropHeight: Float = 1f,
-    val cropTurns: Int = 0,
-    val cropAngle: Int = 0,
-    val styleName: String = ExportStyle.NONE.name,
-    val templateId: String = "",
-    val brandLogoId: String? = null,
-    val customLine: String? = null,
-    val lutId: String? = null,
-    val lutStrengthPct: Int = 100,
-    val np3Name: String? = null,
-    val np3CurveCsv: String? = null,
-    val np3StrengthPct: Int = 100,
-    val filterId: String? = null,
-    val filterStrength: Int = 100,
-    val grain: Int = 0,
-    val grainCoarseness: Int = 1,
-    val grainHighlightShare: Int = 35,
-    val markText: String? = null,
-    val markImagePath: String? = null,
-    val markAnchor: String = WatermarkSpec.Anchor.BOTTOM_RIGHT.name,
-    val markOpacityPct: Int = 70,
-    val markSizeRatio: Float = 0.18f,
+    @SerializedName("qualityName") val qualityName: String = PublishQuality.STANDARD.name,
+    @SerializedName("keepGps") val keepGps: Boolean = false,
+    @SerializedName("fastStart") val fastStart: Boolean = false,
+    @SerializedName("cropAspect") val cropAspect: String = CropMath.Aspect.FREE.name,
+    @SerializedName("cropPortrait") val cropPortrait: Boolean = false,
+    @SerializedName("cropX") val cropX: Float = 0.5f,
+    @SerializedName("cropY") val cropY: Float = 0.5f,
+    @SerializedName("cropWidth") val cropWidth: Float = 1f,
+    @SerializedName("cropHeight") val cropHeight: Float = 1f,
+    @SerializedName("cropTurns") val cropTurns: Int = 0,
+    @SerializedName("cropAngle") val cropAngle: Int = 0,
+    @SerializedName("styleName") val styleName: String = ExportStyle.NONE.name,
+    @SerializedName("templateId") val templateId: String = "",
+    @SerializedName("brandLogoId") val brandLogoId: String? = null,
+    @SerializedName("customLine") val customLine: String? = null,
+    @SerializedName("lutId") val lutId: String? = null,
+    @SerializedName("lutStrengthPct") val lutStrengthPct: Int = 100,
+    @SerializedName("np3Name") val np3Name: String? = null,
+    @SerializedName("np3CurveCsv") val np3CurveCsv: String? = null,
+    @SerializedName("np3StrengthPct") val np3StrengthPct: Int = 100,
+    @SerializedName("filterId") val filterId: String? = null,
+    @SerializedName("filterStrength") val filterStrength: Int = 100,
+    @SerializedName("grain") val grain: Int = 0,
+    @SerializedName("grainCoarseness") val grainCoarseness: Int = 1,
+    @SerializedName("grainHighlightShare") val grainHighlightShare: Int = 35,
+    @SerializedName("markText") val markText: String? = null,
+    @SerializedName("markImagePath") val markImagePath: String? = null,
+    @SerializedName("markAnchor") val markAnchor: String = WatermarkSpec.Anchor.BOTTOM_RIGHT.name,
+    @SerializedName("markOpacityPct") val markOpacityPct: Int = 85,
+    @SerializedName("markSizeRatio") val markSizeRatio: Float = 0.035f,
+    @SerializedName("markColor") val markColor: Int = 0xFFFFFFFF.toInt(),
+    @SerializedName("markShadow") val markShadow: Boolean = true,
+    @SerializedName("markRotationDeg") val markRotationDeg: Float = 0f,
 ) {
     fun toPublishEdits(store: LutStore, entries: List<LutLibrary.Entry>): PublishEdits {
         val lutEntry = lutId?.let { id -> entries.find { it.id == id } }
@@ -114,6 +142,8 @@ internal data class SavedPhotoRecipe(
         val template = ExportTemplates.byId(templateId)
         val style = ExportStyle.entries.find { it.name == styleName } ?: ExportStyle.NONE
         val quality = PublishQuality.entries.find { it.name == qualityName } ?: PublishQuality.STANDARD
+        val resolvedMarkImage = markImagePath?.takeIf { it.isNotBlank() && File(it).isFile }
+        val safeMarkColor = if (markColor == 0) 0xFFFFFFFF.toInt() else markColor
         return PublishEdits(
             quality = quality,
             keepGps = keepGps,
@@ -147,14 +177,20 @@ internal data class SavedPhotoRecipe(
             curveName = np3Name.takeIf { curve != null },
             mark = WatermarkSpec(
                 text = markText,
-                imagePath = markImagePath,
+                imagePath = resolvedMarkImage,
                 anchor = WatermarkSpec.Anchor.entries.find { it.name == markAnchor }
                     ?: WatermarkSpec.Anchor.BOTTOM_RIGHT,
                 opacity = markOpacityPct.coerceIn(0, 100) / 100f,
-                sizeRatio = markSizeRatio.coerceIn(0.05f, 0.5f),
+                sizeRatio = markSizeRatio.coerceIn(0.01f, 0.5f),
+                color = safeMarkColor,
+                shadow = markShadow,
+                rotationDeg = markRotationDeg.coerceIn(-180f, 180f),
             ),
         )
     }
+
+    fun hasMissingLut(entries: List<LutLibrary.Entry>): Boolean =
+        !lutId.isNullOrBlank() && entries.none { it.id == lutId }
 
     fun summarizeTags(): List<String> = buildList {
         if (qualityName == PublishQuality.ORIGINAL.name) {
@@ -206,6 +242,9 @@ internal data class SavedPhotoRecipe(
             markAnchor = edits.mark.anchor.name,
             markOpacityPct = (edits.mark.opacity * 100f + 0.5f).toInt().coerceIn(0, 100),
             markSizeRatio = edits.mark.sizeRatio,
+            markColor = edits.mark.color,
+            markShadow = edits.mark.shadow,
+            markRotationDeg = edits.mark.rotationDeg,
         )
     }
 }
@@ -213,30 +252,42 @@ internal data class SavedPhotoRecipe(
 /**
  * 第二层编辑历史（照片记录级）：记录「编辑过哪些照片」，支持下次切回直接续接或按列表回溯。
  */
+@Keep
 internal data class EditedPhotoHistoryEntry(
-    val key: String,
-    val fileName: String,
-    val size: Long,
-    val formatName: String,
-    val isCamera: Boolean,
-    val cameraHandle: Int? = null,
-    val localUri: String? = null,
-    val summaryTags: List<String> = emptyList(),
-    val editCount: Int = 1,
-    val updatedAtMs: Long = 0L,
+    @SerializedName("key") val key: String = "",
+    @SerializedName("fileName") val fileName: String = "",
+    @SerializedName("size") val size: Long = 0L,
+    @SerializedName("formatName") val formatName: String = CameraFileFormat.JPEG.name,
+    @SerializedName("isCamera") val isCamera: Boolean = false,
+    @SerializedName("cameraHandle") val cameraHandle: Int? = null,
+    @SerializedName("storageId") val storageId: Int? = null,
+    @SerializedName("captureTimeMillis") val captureTimeMillis: Long? = null,
+    @SerializedName("localUri") val localUri: String? = null,
+    @SerializedName("summaryTags") val summaryTags: List<String> = emptyList(),
+    @SerializedName("editCount") val editCount: Int = 1,
+    @SerializedName("updatedAtMs") val updatedAtMs: Long = 0L,
 ) {
     fun format(): CameraFileFormat =
         CameraFileFormat.entries.find { it.name == formatName } ?: CameraFileFormat.JPEG
 
     /**
      * 将历史记录重新还原为可编辑的 [ShareDraft.ShareItem]：
-     * - 本地照片直接按持久化 URI 恢复；
-     * - 相机照片若当前已连机且同句柄仍在列表中，则直接恢复相机项；若曾有本地 URI 也允许离线续编。
+     * - 相机照片必须严格校验文件名、文件大小、拍摄时间与存储槽位（绝不仅凭 handle 误绑到换卡/换机身的新照片）；
+     * - 多张候选唯一匹配或与原 handle 一致时才恢复，歧义时返回 null 要求重选；
+     * - 若曾有已校验的本地 URI 副本，离线时允许无缝续编。
      */
     fun toShareItem(cameraPhotos: List<CameraFile>): ShareDraft.ShareItem? {
         if (isCamera) {
-            val matched = cameraHandle?.let { handle ->
-                cameraPhotos.firstOrNull { it.handle == handle }
+            val verified = cameraPhotos.filter { cf ->
+                cf.fileName == fileName &&
+                    (size <= 0L || cf.size == size) &&
+                    (captureTimeMillis == null || cf.captureTimeMillis == captureTimeMillis) &&
+                    (storageId == null || storageId < 0 || cf.storageId == storageId)
+            }
+            val matched = when (verified.size) {
+                1 -> verified.first()
+                0 -> null
+                else -> cameraHandle?.let { h -> verified.singleOrNull { it.handle == h } }
             }
             if (matched != null) {
                 return ShareDraft.ShareItem(
@@ -268,6 +319,14 @@ internal data class EditedPhotoHistoryEntry(
         )
     }
 }
+
+@Keep
+private data class ColorEditHistoryRawPayload(
+    @SerializedName("schemaVersion") val schemaVersion: Int? = 2,
+    @SerializedName("lastActiveKey") val lastActiveKey: String? = null,
+    @SerializedName("recentPhotos") val recentPhotos: List<EditedPhotoHistoryEntry?>? = null,
+    @SerializedName("recipes") val recipes: Map<String, SavedPhotoRecipe?>? = null,
+)
 
 private data class ColorEditHistoryPayload(
     val lastActiveKey: String? = null,
@@ -301,6 +360,29 @@ internal class ColorEditHistoryStore(
 
     fun recipeFor(key: String): SavedPhotoRecipe? = synchronized(lock) { payload.recipes[key] }
 
+    /**
+     * 按照片查询配方：优先精确匹配当前身份键；若相机照片被下载后离线作为本地项打开，
+     * 则通过已记录的 localUri 或文件名+文件大小回溯原相机配方，避免跨渠道丢失历史。
+     */
+    fun recipeFor(item: ShareDraft.ShareItem): SavedPhotoRecipe? = synchronized(lock) {
+        val directKey = photoEditKey(item)
+        payload.recipes[directKey]?.let { return@synchronized it }
+        val uri = item.localUri?.takeIf { it.isNotBlank() }
+        if (uri != null) {
+            payload.recipes["local:$uri"]?.let { return@synchronized it }
+            payload.recentPhotos.firstOrNull { it.localUri == uri }?.let { entry ->
+                payload.recipes[entry.key]?.let { return@synchronized it }
+            }
+        }
+        if (item.size > 0L) {
+            val matches = payload.recentPhotos.filter { it.fileName == item.fileName && it.size == item.size }
+            if (matches.size == 1) {
+                payload.recipes[matches.first().key]?.let { return@synchronized it }
+            }
+        }
+        null
+    }
+
     fun recordEdit(
         item: ShareDraft.ShareItem,
         edits: PublishEdits,
@@ -312,23 +394,9 @@ internal class ColorEditHistoryStore(
         val updatedRecipes = LinkedHashMap<String, SavedPhotoRecipe>(payload.recipes)
         updatedRecipes.remove(key)
         updatedRecipes[key] = recipe
-        while (updatedRecipes.size > maxSavedRecipes) {
-            val oldestKey = updatedRecipes.keys.firstOrNull() ?: break
-            updatedRecipes.remove(oldestKey)
-        }
+        trimRecipes(updatedRecipes)
 
-        val entry = EditedPhotoHistoryEntry(
-            key = key,
-            fileName = item.fileName,
-            size = item.size,
-            formatName = item.format.name,
-            isCamera = item.cameraFile != null,
-            cameraHandle = item.cameraFile?.handle,
-            localUri = item.localUri,
-            summaryTags = recipe.summarizeTags(),
-            editCount = editStepCount.coerceAtLeast(1),
-            updatedAtMs = nowMs,
-        )
+        val entry = buildEntry(key, item, recipe, editStepCount, nowMs)
         val updatedRecent = buildList {
             add(entry)
             payload.recentPhotos.forEach { existing ->
@@ -344,10 +412,92 @@ internal class ColorEditHistoryStore(
         updatedRecent
     }
 
-    fun markActive(key: String) = synchronized(lock) {
-        if (payload.lastActiveKey == key) return
-        payload = payload.copy(lastActiveKey = key)
+    /**
+     * 登记并设为当前活跃照片，但若磁盘已有该照片的旧配方且当前只是「打开/切换」而非主动修改，
+     * 则保留原配方（避免因 LUT 暂时缺失而被静默覆盖）。
+     */
+    fun ensureActiveEntry(
+        item: ShareDraft.ShareItem,
+        edits: PublishEdits,
+        editStepCount: Int,
+        preserveExistingRecipe: Boolean = true,
+        nowMs: Long = System.currentTimeMillis(),
+    ): List<EditedPhotoHistoryEntry> = synchronized(lock) {
+        val key = photoEditKey(item)
+        val existingRecipe = payload.recipes[key]
+        val recipe = if (preserveExistingRecipe && existingRecipe != null) existingRecipe else SavedPhotoRecipe.from(edits)
+        val updatedRecipes = LinkedHashMap<String, SavedPhotoRecipe>(payload.recipes)
+        updatedRecipes.remove(key)
+        updatedRecipes[key] = recipe
+        trimRecipes(updatedRecipes)
+
+        val existingEntry = payload.recentPhotos.firstOrNull { it.key == key }
+        val entry = if (existingEntry != null && preserveExistingRecipe) {
+            existingEntry.copy(
+                cameraHandle = item.cameraFile?.handle ?: existingEntry.cameraHandle,
+                localUri = item.localUri ?: existingEntry.localUri,
+                updatedAtMs = nowMs,
+            )
+        } else {
+            buildEntry(key, item, recipe, editStepCount, nowMs)
+        }
+        val updatedRecent = buildList {
+            add(entry)
+            payload.recentPhotos.forEach { existing ->
+                if (existing.key != key && size < maxRecentPhotos) add(existing)
+            }
+        }
+        payload = ColorEditHistoryPayload(
+            lastActiveKey = key,
+            recentPhotos = updatedRecent,
+            recipes = updatedRecipes,
+        )
         persistToDisk(payload)
+        updatedRecent
+    }
+
+    /** 批量同步参数到多张照片时，一次原子提交全部配方并保持 [activeKey] 不被最后一项改写。 */
+    fun recordBatch(
+        items: List<Triple<ShareDraft.ShareItem, PublishEdits, Int>>,
+        activeKey: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ): List<EditedPhotoHistoryEntry> = synchronized(lock) {
+        if (items.isEmpty()) return@synchronized payload.recentPhotos
+        val updatedRecipes = LinkedHashMap<String, SavedPhotoRecipe>(payload.recipes)
+        val newEntriesByKey = LinkedHashMap<String, EditedPhotoHistoryEntry>()
+        items.forEach { (item, edits, steps) ->
+            val key = photoEditKey(item)
+            val recipe = SavedPhotoRecipe.from(edits)
+            updatedRecipes.remove(key)
+            updatedRecipes[key] = recipe
+            newEntriesByKey[key] = buildEntry(key, item, recipe, steps, nowMs)
+        }
+        trimRecipes(updatedRecipes)
+
+        val updatedRecent = buildList {
+            newEntriesByKey[activeKey]?.let(::add)
+            newEntriesByKey.forEach { (k, entry) ->
+                if (k != activeKey && size < maxRecentPhotos) add(entry)
+            }
+            payload.recentPhotos.forEach { existing ->
+                if (existing.key !in newEntriesByKey && size < maxRecentPhotos) add(existing)
+            }
+        }
+        payload = ColorEditHistoryPayload(
+            lastActiveKey = activeKey,
+            recentPhotos = updatedRecent,
+            recipes = updatedRecipes,
+        )
+        persistToDisk(payload)
+        updatedRecent
+    }
+
+    fun markActive(key: String) {
+        synchronized(lock) {
+            if (payload.lastActiveKey == key) return
+            payload = payload.copy(lastActiveKey = key)
+            persistToDisk(payload)
+        }
     }
 
     fun remove(key: String): List<EditedPhotoHistoryEntry> = synchronized(lock) {
@@ -369,23 +519,100 @@ internal class ColorEditHistoryStore(
         emptyList()
     }
 
-    private fun loadFromDisk(): ColorEditHistoryPayload {
-        if (!file.exists()) return ColorEditHistoryPayload()
-        return runCatching {
-            val parsed = gson.fromJson(file.readText(Charsets.UTF_8), ColorEditHistoryPayload::class.java)
-            parsed ?: ColorEditHistoryPayload()
-        }.getOrDefault(ColorEditHistoryPayload())
+    private fun trimRecipes(recipes: LinkedHashMap<String, SavedPhotoRecipe>) {
+        while (recipes.size > maxSavedRecipes) {
+            val oldestKey = recipes.keys.firstOrNull() ?: break
+            recipes.remove(oldestKey)
+        }
     }
 
-    private fun persistToDisk(data: ColorEditHistoryPayload) {
-        runCatching {
-            file.parentFile?.mkdirs()
-            val tmp = File(file.parentFile, "${file.name}.tmp")
-            tmp.writeText(gson.toJson(data), Charsets.UTF_8)
-            if (!tmp.renameTo(file)) {
-                file.writeText(gson.toJson(data), Charsets.UTF_8)
-                tmp.delete()
+    private fun buildEntry(
+        key: String,
+        item: ShareDraft.ShareItem,
+        recipe: SavedPhotoRecipe,
+        editStepCount: Int,
+        nowMs: Long,
+    ): EditedPhotoHistoryEntry = EditedPhotoHistoryEntry(
+        key = key,
+        fileName = item.fileName,
+        size = item.size,
+        formatName = item.format.name,
+        isCamera = item.cameraFile != null,
+        cameraHandle = item.cameraFile?.handle,
+        storageId = item.cameraFile?.storageId,
+        captureTimeMillis = item.cameraFile?.captureTimeMillis,
+        localUri = item.localUri,
+        summaryTags = recipe.summarizeTags(),
+        editCount = editStepCount.coerceAtLeast(1),
+        updatedAtMs = nowMs,
+    )
+
+    private fun loadFromDisk(): ColorEditHistoryPayload {
+        val primary = tryParse(file)
+        if (primary != null) return primary
+        val backup = File(file.parentFile, "${file.name}.bak")
+        return tryParse(backup) ?: ColorEditHistoryPayload()
+    }
+
+    private fun tryParse(target: File): ColorEditHistoryPayload? {
+        if (!target.isFile || target.length() == 0L) return null
+        return runCatching {
+            val raw = gson.fromJson(target.readText(Charsets.UTF_8), ColorEditHistoryRawPayload::class.java)
+                ?: return null
+            val cleanEntries = raw.recentPhotos.orEmpty()
+                .filterNotNull()
+                .filter { it.key.isNotBlank() && it.fileName.isNotBlank() }
+                .take(maxRecentPhotos)
+            val cleanRecipes = LinkedHashMap<String, SavedPhotoRecipe>()
+            raw.recipes.orEmpty().forEach { (k, v) ->
+                if (!k.isNullOrBlank() && v != null) {
+                    cleanRecipes[k] = v
+                }
             }
-        }
+            ColorEditHistoryPayload(
+                lastActiveKey = raw.lastActiveKey?.takeIf { it.isNotBlank() },
+                recentPhotos = cleanEntries,
+                recipes = cleanRecipes,
+            )
+        }.getOrNull()
+    }
+
+    private fun persistToDisk(data: ColorEditHistoryPayload): Boolean {
+        val raw = ColorEditHistoryRawPayload(
+            schemaVersion = 2,
+            lastActiveKey = data.lastActiveKey,
+            recentPhotos = data.recentPhotos,
+            recipes = data.recipes,
+        )
+        val json = gson.toJson(raw)
+        val parent = file.parentFile
+        val tmp = File(parent, "${file.name}.tmp")
+        val bak = File(parent, "${file.name}.bak")
+        return runCatching {
+            parent?.mkdirs()
+            FileOutputStream(tmp).use { fos ->
+                fos.write(json.toByteArray(Charsets.UTF_8))
+                fos.flush()
+                runCatching { fos.fd.sync() }
+            }
+            if (file.isFile) {
+                runCatching {
+                    Files.copy(file.toPath(), bak.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                }
+            }
+            try {
+                Files.move(
+                    tmp.toPath(),
+                    file.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE,
+                )
+            } catch (_: Exception) {
+                Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+            true
+        }.onFailure {
+            runCatching { tmp.delete() }
+        }.getOrDefault(false)
     }
 }

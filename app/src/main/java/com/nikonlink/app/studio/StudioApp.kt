@@ -7,7 +7,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
@@ -98,6 +99,7 @@ internal fun StudioApp(
     var overlay by rememberSaveable { mutableStateOf<StudioOverlay?>(null) }
     var preview by rememberSaveable { mutableStateOf(false) }
     var monitor by rememberSaveable { mutableStateOf(false) }
+    var colorReturnTab by rememberSaveable { mutableStateOf<Int?>(null) }
 
     val activeTab = primaryTabs.getOrElse(tabState.selectedIndex) { Destination.Device }
     val immersive = when {
@@ -118,6 +120,7 @@ internal fun StudioApp(
             }
             else -> {
                 overlay = null
+                if (target != Destination.Color) colorReturnTab = null
                 val idx = primaryTabs.indexOf(target)
                 if (idx >= 0) tabState.select(idx)
             }
@@ -127,7 +130,39 @@ internal fun StudioApp(
     val toQueue = { overlay = StudioOverlay.QUEUE }
     val closeOverlay: () -> Unit = { overlay = null }
 
-    BackHandler(enabled = overlay != null) { closeOverlay() }
+    // 同一组合实例跨 MochiTabScaffold <-> 全屏沉浸模式无缝迁移：
+    // 保留相册预览键/滚动位置/筛选态，以及拍摄页 LiveView 生命周期，避免全屏切换销毁重建。
+    val albumContent = remember(transfer, dashboard.settings) {
+        movableContentOf<Boolean> { isFullscreen ->
+            AlbumScreen(
+                transfer = transfer,
+                settings = dashboard.settings,
+                openDevice = toDevice,
+                openQueue = toQueue,
+                openShare = { draft ->
+                    publish.draft = draft
+                    preview = false
+                    colorReturnTab = primaryTabs.indexOf(Destination.Album)
+                    switchTo(Destination.Color)
+                },
+                fullscreen = isFullscreen,
+                setFullscreen = { preview = it },
+            )
+        }
+    }
+    val shootContent = remember(live, remote, params, dashboard) {
+        movableContentOf<Boolean> { isFullscreen ->
+            ShootScreen(
+                live = live(),
+                remote = remote(),
+                params = params,
+                dashboard = dashboard,
+                openDevice = toDevice,
+                fullscreen = isFullscreen,
+                setFullscreen = { monitor = it },
+            )
+        }
+    }
 
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(routeEvents) {
@@ -176,9 +211,8 @@ internal fun StudioApp(
         )
     }
 
-    val systemDark = isSystemInDarkTheme()
     StudioTheme(dark = forceDark) {
-        val actualDark = forceDark || ui.feice.mochi.theme.MochiTheme.colorScheme.isDark || systemDark
+        val actualDark = forceDark || ui.feice.mochi.theme.MochiTheme.colorScheme.isDark
         val activity = LocalContext.current as Activity
         DisposableEffect(immersive, actualDark) {
             val bars = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
@@ -195,21 +229,10 @@ internal fun StudioApp(
 
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
             CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
-                // 当全屏预览/全屏监看或二级页打开时让出屏幕，退出即无缝回到原 Tab 液态玻璃底栏
                 if (immersive) {
                     when (activeTab) {
-                        Destination.Album -> AlbumScreen(
-                            transfer, dashboard.settings, toDevice, toQueue,
-                            openShare = { draft ->
-                                publish.draft = draft
-                                preview = false
-                                switchTo(Destination.Color)
-                            },
-                            fullscreen = true, setFullscreen = { preview = it },
-                        )
-                        Destination.Shoot -> ShootScreen(
-                            live(), remote(), params, dashboard, toDevice, true, { monitor = it },
-                        )
+                        Destination.Album -> albumContent(true)
+                        Destination.Shoot -> shootContent(true)
                         else -> Unit
                     }
                 } else {
@@ -234,22 +257,23 @@ internal fun StudioApp(
                                     openQueue = toQueue,
                                     openDetail = { overlay = StudioOverlay.DETAIL },
                                 )
-                                Destination.Album -> AlbumScreen(
-                                    transfer, dashboard.settings, toDevice, toQueue,
-                                    openShare = { draft ->
-                                        publish.draft = draft
-                                        switchTo(Destination.Color)
-                                    },
-                                    fullscreen = preview, setFullscreen = { preview = it },
-                                )
-                                Destination.Shoot -> ShootScreen(
-                                    live(), remote(), params, dashboard, toDevice, monitor, { monitor = it },
-                                )
+                                Destination.Album -> albumContent(false)
+                                Destination.Shoot -> shootContent(false)
                                 Destination.Color -> ColorStudioScreen(
                                     draftModel = publish,
                                     transfer = transfer,
                                     settings = dashboard.settings,
                                     openAlbum = { switchTo(Destination.Album) },
+                                    canReturnToOrigin = colorReturnTab != null,
+                                    onReturnToOrigin = {
+                                        val origin = colorReturnTab
+                                        colorReturnTab = null
+                                        if (origin != null && origin in primaryTabs.indices) {
+                                            tabState.select(origin)
+                                        } else {
+                                            switchTo(Destination.Album)
+                                        }
+                                    },
                                 )
                                 Destination.Settings -> PreferencesScreen(dashboard)
                                 else -> Unit
@@ -258,17 +282,24 @@ internal fun StudioApp(
                     }
                 }
 
-                // 传输队列 / 相机详情二级覆盖页
+                // 传输队列 / 相机详情二级覆盖页（置于顶层并拦截底层点击与系统返回）
                 AnimatedContent(
                     targetState = overlay,
                     transitionSpec = { fadeIn() togetherWith fadeOut() },
                     label = "StudioOverlay",
                 ) { activeOverlay ->
                     if (activeOverlay != null) {
+                        val blockerInteraction = remember { MutableInteractionSource() }
+                        BackHandler(enabled = true) { closeOverlay() }
                         Box(
                             Modifier
                                 .fillMaxSize()
                                 .background(MaterialTheme.colorScheme.background)
+                                .clickable(
+                                    interactionSource = blockerInteraction,
+                                    indication = null,
+                                    onClick = {},
+                                )
                                 .windowInsetsPadding(WindowInsets.safeDrawing),
                         ) {
                             when (activeOverlay) {

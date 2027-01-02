@@ -344,8 +344,15 @@ object LiveViewHeader {
         actualJpegWidth: Int,
         actualJpegHeight: Int,
     ): Info? {
+        // 无版本前缀的原始帧头必须依赖真实 JPEG 宽高交叉校验，防止在任意二进制载荷上误匹配
+        if (actualJpegWidth <= 0 || actualJpegHeight <= 0) return null
         val jpegStart = LvFrame.findJpegStart(data)
-        if (jpegStart !in 32..2048 || data.size < jpegStart) return null
+        if (jpegStart !in 32..2048 || data.size < jpegStart + 4) return null
+        val marker = data[jpegStart + 3].toInt() and 0xFF
+        val validJpegMarker = (marker in 0xE0..0xEF) || marker == 0xDB ||
+            (marker in 0xC0..0xC3) || marker == 0xC4 || marker == 0xDD || marker == 0xFE
+        if (!validJpegMarker) return null
+
         return runCatching {
             val buf = ByteBuffer.wrap(data).order(ByteOrder.BIG_ENDIAN)
 
@@ -371,13 +378,11 @@ object LiveViewHeader {
                 if (ww !in 1000..20000 || wh !in 600..20000) return null
                 if (ww < jw || wh < jh) return null
 
-                if (actualJpegWidth > 0 && actualJpegHeight > 0) {
-                    val directMatch = kotlin.math.abs(jw - actualJpegWidth) <= 8 &&
-                        kotlin.math.abs(jh - actualJpegHeight) <= 8
-                    val swappedMatch = kotlin.math.abs(jw - actualJpegHeight) <= 8 &&
-                        kotlin.math.abs(jh - actualJpegWidth) <= 8
-                    if (!directMatch && !swappedMatch) return null
-                }
+                val directMatch = kotlin.math.abs(jw - actualJpegWidth) <= 8 &&
+                    kotlin.math.abs(jh - actualJpegHeight) <= 8
+                val swappedMatch = kotlin.math.abs(jw - actualJpegHeight) <= 8 &&
+                    kotlin.math.abs(jh - actualJpegWidth) <= 8
+                if (!directMatch && !swappedMatch) return null
 
                 val jpegAspect = jw.toFloat() / jh.toFloat()
                 val wholeAspect = ww.toFloat() / wh.toFloat()
@@ -385,9 +390,11 @@ object LiveViewHeader {
                 val swappedRatioDiff = kotlin.math.abs(wholeAspect - (1f / jpegAspect)) / maxOf(1f / jpegAspect, 0.01f)
                 if (ratioDiff > 0.18f && swappedRatioDiff > 0.18f) return null
 
+                // 显示裁剪区必须落在全幅传感器范围内；无效显示区直接拒绝该候选，不悄悄用全幅替代
                 val validDisp = dw in 1..ww && dh in 1..wh &&
                     dcx in (dw / 2)..(ww - dw / 2 + 1) &&
                     dcy in (dh / 2)..(wh - dh / 2 + 1)
+                if (!validDisp) return null
 
                 return Info(
                     majorVersion = 0,
@@ -397,10 +404,10 @@ object LiveViewHeader {
                     jpegHeight = jh,
                     wholeWidth = ww,
                     wholeHeight = wh,
-                    displayWidth = if (validDisp) dw else ww,
-                    displayHeight = if (validDisp) dh else wh,
-                    displayCenterX = if (validDisp) dcx else ww / 2,
-                    displayCenterY = if (validDisp) dcy else wh / 2,
+                    displayWidth = dw,
+                    displayHeight = dh,
+                    displayCenterX = dcx,
+                    displayCenterY = dcy,
                     rotation = 0,
                     focusAbilityState = 0,
                     focusDrive = 0,

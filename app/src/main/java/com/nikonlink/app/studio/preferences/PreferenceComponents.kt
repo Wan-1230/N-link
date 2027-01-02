@@ -18,6 +18,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -95,7 +96,12 @@ internal fun PrefSwitch(
     PrefLine(
         icon, title, detail,
         modifier = Modifier.toggleable(checked, role = Role.Switch, onValueChange = change),
-        trailing = { MochiSwitch(checked = checked, onCheckedChange = change) }
+        trailing = {
+            // 外层整行已声明 Switch 语义，内层开关清除重复语义节点，避免 TalkBack 双重播报
+            Box(Modifier.clearAndSetSemantics {}) {
+                MochiSwitch(checked = checked, onCheckedChange = change)
+            }
+        },
     )
 }
 
@@ -112,8 +118,8 @@ internal fun PrefChoice(
     // 选项精简（≤ 6 项）时直接使用 Mochi 原生原位 Cover 下拉动效，告别厚重大底栏
     if (choices.size in 2..6) {
         var expanded by rememberSaveable { mutableStateOf(false) }
-        val selectedIndex = choices.indexOfFirst { it.first == current }.coerceAtLeast(0)
-        val selectedLabel = choices.getOrNull(selectedIndex)?.second ?: "使用默认值"
+        val selectedIndex = choices.indexOfFirst { it.first == current }
+        val selectedLabel = if (selectedIndex >= 0) choices[selectedIndex].second else "使用默认值"
         val options = remember(choices) {
             choices.map { (_, label) -> NLinkSheetOption(title = label) }.toImmutableList()
         }

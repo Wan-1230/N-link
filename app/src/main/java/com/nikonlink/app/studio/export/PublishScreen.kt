@@ -20,6 +20,7 @@ import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.SaveAlt
@@ -50,6 +51,7 @@ fun PublishScreen(
     transfer: TransferViewModel,
     onBack: () -> Unit,
     embeddedInColorTab: Boolean = false,
+    canReturnToOrigin: Boolean = false,
     onOpenHistory: (() -> Unit)? = null,
     historyCount: Int = 0,
     onPickFromAlbum: (() -> Unit)? = null,
@@ -90,7 +92,10 @@ fun PublishScreen(
             onBack()
         }
     }
-    BackHandler(enabled = progress == null && !library && (!embeddedInColorTab || tool != null), onBack = back)
+    BackHandler(
+        enabled = progress == null && !library && (!embeddedInColorTab || tool != null || canReturnToOrigin),
+        onBack = back,
+    )
 
     if (draft.count == 0) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -104,7 +109,7 @@ fun PublishScreen(
     }
     val edits = state.edits
     val photos = remember(draft) { draft.items.count { it.editable } }
-    val originals = if (edits.original) draft.count else draft.count - photos
+    val shareSummary = state.shareSummary
     val current = state.currentIndex.coerceIn(draft.items.indices)
     val selected = draft.items[current]
     val lutFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -126,7 +131,7 @@ fun PublishScreen(
         } else vm.message("未获得读取权限，请在系统设置中允许访问所选照片或视频。")
     }
     val requestAccess: () -> Unit = {
-        val files = progress?.accessFailures?.map { draft.items[it] } ?: listOf(selected)
+        val files = progress?.accessFailureItems?.takeIf { it.isNotEmpty() } ?: listOf(selected)
         val needed = if (Build.VERSION.SDK_INT >= 33) buildList {
             if (files.any { it.format != CameraFileFormat.VIDEO }) add(Manifest.permission.READ_MEDIA_IMAGES)
             if (files.any { it.format == CameraFileFormat.VIDEO }) add(Manifest.permission.READ_MEDIA_VIDEO)
@@ -188,23 +193,65 @@ fun PublishScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                // 第一层单张照片编辑历史：撤销 / 重做
+                // 第一层单张照片编辑历史：撤销 / 重做（窄屏下将次要操作收进更多菜单，避免挤压文件名）
+                val compactHeader = this@BoxWithConstraints.maxWidth < 420.dp
+                var moreMenuOpen by remember { mutableStateOf(false) }
                 StudioIcon(Icons.AutoMirrored.Outlined.Undo, "撤销上一步", vm::undo, state.canUndo && !state.busy)
                 StudioIcon(Icons.AutoMirrored.Outlined.Redo, "重做下一步", vm::redo, state.canRedo && !state.busy)
-                if (draft.count > 1 && photos > 1 && !edits.original) {
-                    StudioIcon(Icons.Outlined.DoneAll, "同步当前参数到全部", vm::applyCurrentEditsToAll, !state.busy)
+                if (compactHeader) {
+                    val hasMore = (draft.count > 1 && photos > 1 && !edits.original) ||
+                        onOpenHistory != null || onPickFromAlbum != null || !edits.original
+                    if (hasMore) {
+                        Box {
+                            StudioIcon(Icons.Outlined.MoreVert, "更多操作", { moreMenuOpen = true }, !state.busy)
+                            DropdownMenu(expanded = moreMenuOpen, onDismissRequest = { moreMenuOpen = false }) {
+                                if (draft.count > 1 && photos > 1 && !edits.original) {
+                                    DropdownMenuItem(
+                                        text = { Text("同步当前参数到全部") },
+                                        leadingIcon = { Icon(Icons.Outlined.DoneAll, null) },
+                                        onClick = { moreMenuOpen = false; vm.applyCurrentEditsToAll() },
+                                    )
+                                }
+                                if (onOpenHistory != null) {
+                                    DropdownMenuItem(
+                                        text = { Text(if (historyCount > 0) "已编辑历史（$historyCount）" else "已编辑历史") },
+                                        leadingIcon = { Icon(Icons.Outlined.History, null) },
+                                        onClick = { moreMenuOpen = false; onOpenHistory() },
+                                    )
+                                }
+                                if (onPickFromAlbum != null) {
+                                    DropdownMenuItem(
+                                        text = { Text("从相册选图") },
+                                        leadingIcon = { Icon(Icons.Outlined.PhotoLibrary, null) },
+                                        onClick = { moreMenuOpen = false; onPickFromAlbum() },
+                                    )
+                                }
+                                if (!edits.original) {
+                                    DropdownMenuItem(
+                                        text = { Text("重置当前照片调整") },
+                                        leadingIcon = { Icon(Icons.Outlined.RestartAlt, null) },
+                                        onClick = { moreMenuOpen = false; reset = true },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    if (draft.count > 1 && photos > 1 && !edits.original) {
+                        StudioIcon(Icons.Outlined.DoneAll, "同步当前参数到全部", vm::applyCurrentEditsToAll, !state.busy)
+                    }
+                    if (onOpenHistory != null) {
+                        StudioIcon(
+                            Icons.Outlined.History,
+                            if (historyCount > 0) "已编辑照片历史（$historyCount）" else "已编辑照片历史",
+                            onOpenHistory,
+                        )
+                    }
+                    if (onPickFromAlbum != null) {
+                        StudioIcon(Icons.Outlined.PhotoLibrary, "从相册选图", onPickFromAlbum)
+                    }
+                    if (!edits.original) StudioIcon(Icons.Outlined.RestartAlt, "重置当前照片调整", { reset = true }, !state.busy)
                 }
-                if (onOpenHistory != null) {
-                    StudioIcon(
-                        Icons.Outlined.History,
-                        if (historyCount > 0) "已编辑照片历史（$historyCount）" else "已编辑照片历史",
-                        onOpenHistory,
-                    )
-                }
-                if (onPickFromAlbum != null) {
-                    StudioIcon(Icons.Outlined.PhotoLibrary, "从相册选图", onPickFromAlbum)
-                }
-                if (!edits.original) StudioIcon(Icons.Outlined.RestartAlt, "重置当前照片调整", { reset = true }, !state.busy)
             }
             val preview: @Composable (Modifier) -> Unit = { modifier ->
                 PublishPreview(
@@ -236,7 +283,13 @@ fun PublishScreen(
                 PublishActions(
                     enabled = !state.busy && progress == null,
                     save = { vm.start(save = true) },
-                    share = { if (originals > 0 || edits.keepGps) confirmShare = true else vm.start(save = false) }
+                    share = {
+                        if (shareSummary.originalCount > 0 || shareSummary.keepGpsEditedCount > 0) {
+                            confirmShare = true
+                        } else {
+                            vm.start(save = false)
+                        }
+                    },
                 )
             }
             if (wide) {
@@ -271,8 +324,12 @@ fun PublishScreen(
     }
     if (confirmShare) {
         val notice = buildList {
-            if (originals > 0) add("有 $originals 个原文件会保留可读取的元数据，可能包含拍摄位置。")
-            if (edits.keepGps && !edits.original) add("已开启保留 GPS，照片副本将包含可读取的拍摄位置。")
+            if (shareSummary.originalCount > 0) {
+                add("有 ${shareSummary.originalCount} 个原文件会保留可读取的元数据，可能包含拍摄位置。")
+            }
+            if (shareSummary.keepGpsEditedCount > 0) {
+                add("有 ${shareSummary.keepGpsEditedCount} 张照片开启了保留 GPS，照片副本将包含可读取的拍摄位置。")
+            }
         }.joinToString("\n")
         AlertDialog(
             onDismissRequest = { confirmShare = false },
@@ -281,7 +338,7 @@ fun PublishScreen(
             dismissButton = { TextButton(onClick = { confirmShare = false; vm.setTool(PublishTool.OUTPUT) }) { Text("检查画质与位置") } }
         )
     }
-    progress?.let { PublishProgressDialog(it, edits.keepGps, vm, requestAccess, share) }
+    progress?.let { PublishProgressDialog(it, it.keepGpsAny, vm, requestAccess, share) }
     state.message?.let { message ->
         AlertDialog(
             onDismissRequest = { vm.message(null) }, text = { Text(message) },

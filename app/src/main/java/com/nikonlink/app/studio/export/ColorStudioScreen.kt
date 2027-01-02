@@ -64,6 +64,8 @@ internal fun ColorStudioScreen(
     transfer: TransferViewModel,
     settings: AppSettings,
     openAlbum: () -> Unit,
+    canReturnToOrigin: Boolean = false,
+    onReturnToOrigin: () -> Unit = openAlbum,
 ) {
     val context = LocalContext.current
     val activity = remember(context) {
@@ -73,6 +75,7 @@ internal fun ColorStudioScreen(
     }
     val vm: PublishViewModel = viewModel(viewModelStoreOwner = activity)
     val session by vm.session.collectAsStateWithLifecycle()
+    val progress by vm.progress.collectAsStateWithLifecycle()
     val history by vm.history.collectAsStateWithLifecycle()
     val cameraPhotos by transfer.photoList.collectAsStateWithLifecycle()
     val prefValues = rememberPreferenceSnapshot(settings)
@@ -88,14 +91,15 @@ internal fun ColorStudioScreen(
                     android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
                 )
             }
-            val newDraft = vm.openLocalUri(uri)
-            draftModel.draft = newDraft
-            mode = ColorStudioMode.WORKBENCH
+            vm.openLocalUriAsync(uri) { newDraft ->
+                draftModel.draft = newDraft
+                mode = ColorStudioMode.WORKBENCH
+            }
         }
     }
 
-    // 首次进入且无内存草稿时，自动续接上次正在编辑的照片（重启 App 也能回到之前的图）
-    LaunchedEffect(draftModel.draft, history) {
+    // 首次进入且无内存草稿时，自动续接上次正在编辑的照片（冷启动先连机再拉卡也能自动恢复）
+    LaunchedEffect(draftModel.draft, history, cameraPhotos) {
         if (draftModel.draft == null && session.draft == null && history.isNotEmpty()) {
             val resumed = vm.tryAutoResume(cameraPhotos)
             if (resumed != null) {
@@ -104,11 +108,21 @@ internal fun ColorStudioScreen(
         }
     }
 
-    // 相册新选图片送入时，确保自动切回「调色出片」子视图
-    val activeDraft = draftModel.draft ?: session.draft
-    LaunchedEffect(draftModel.draft) {
-        if (draftModel.draft != null) {
-            mode = ColorStudioMode.WORKBENCH
+    // 若存在未完成/暂停的出片任务，优先保持当前出片会话，防止外部新草稿串单或卡在加载圈
+    val activeDraft = if (progress != null && progress?.finished != true && session.draft != null) {
+        session.draft
+    } else {
+        draftModel.draft ?: session.draft
+    }
+    LaunchedEffect(draftModel.draft, progress) {
+        val incoming = draftModel.draft
+        if (incoming != null) {
+            if (vm.hasUnfinishedExport() && session.draft != null && incoming != session.draft) {
+                vm.open(incoming)
+                draftModel.draft = session.draft
+            } else {
+                mode = ColorStudioMode.WORKBENCH
+            }
         }
     }
 
@@ -150,7 +164,7 @@ internal fun ColorStudioScreen(
                             Icons.Outlined.History,
                             contentDescription = "编辑历史",
                             modifier = Modifier.size(16.dp),
-                            tint = if (isDark) InstrumentAccentGold else MaterialTheme.colorScheme.primary,
+                            tint = MaterialTheme.colorScheme.primary,
                         )
                         Text(
                             text = "已编辑 ${history.size} 张",
@@ -176,8 +190,9 @@ internal fun ColorStudioScreen(
                     PublishScreen(
                         draft = activeDraft,
                         transfer = transfer,
-                        onBack = openAlbum,
+                        onBack = onReturnToOrigin,
                         embeddedInColorTab = true,
+                        canReturnToOrigin = canReturnToOrigin,
                         onOpenHistory = { showHistorySheet = true },
                         historyCount = history.size,
                         onPickFromAlbum = openAlbum,

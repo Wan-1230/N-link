@@ -357,7 +357,7 @@ fun NLinkMochiTheme(
     controller.colorSchemeMode = colorMode
     controller.keyColor = palette.swatch
     controller.paletteStyle = palette.style
-    controller.pureBlackDark = appearance.pureBlackDark || forceDark
+    controller.pureBlackDark = appearance.pureBlackDark
 
     val useGlass = glassOverride ?: (appearance.glassEnabled && !appearance.reduceTransparency)
     val materials = remember(useGlass) {
@@ -376,7 +376,7 @@ fun NLinkMochiTheme(
     val resolvedScheme = animateMochiColorScheme(
         controller.currentColorScheme().refineForOpticalStudio(
             palette = palette,
-            pureBlackDark = appearance.pureBlackDark || forceDark,
+            pureBlackDark = appearance.pureBlackDark,
         ),
     )
 
@@ -398,3 +398,23 @@ fun NLinkMochiTheme(
         }
     }
 }
+
+/**
+ * 为固定暗色阳极氧化表面（主页相机卡 / 拍摄暗房仪表盘）解析高对比度强调色：
+ * 在浅色主题下，「尼康经典」的全局 primary 是深曜黑（#1B1D24），在深炭底上对比度不足，
+ * 此处统一提升为高亮度尼康金；其余色板在浅色模式下也优先取亮色高光，保证图标与圆盘清晰可读。
+ */
+fun resolveDarkSurfaceAccent(palette: NLinkPalette, scheme: MochiColorScheme): Color = when {
+    scheme.isDark -> scheme.primary
+    palette == NLinkPalette.NIKON_AMBER -> InstrumentAccentGold
+    palette == NLinkPalette.OPTICAL_JADE -> Color(0xFF2DD4BF)
+    palette == NLinkPalette.FILM_CRIMSON -> Color(0xFFF87171)
+    palette == NLinkPalette.TITANIUM_BLUE -> Color(0xFF60A5FA)
+    else -> scheme.inversePrimary
+}
+
+fun resolveDarkSurfaceOnAccent(accent: Color): Color {
+    val luminance = 0.2126f * accent.red + 0.7152f * accent.green + 0.0722f * accent.blue
+    return if (luminance > 0.42f) Color(0xFF14120B) else Color.White
+}
+

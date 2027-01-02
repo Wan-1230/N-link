@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -46,6 +47,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -147,10 +149,10 @@ fun NLinkStatusBadge(
     val fg = if (darkSurface) InstrumentOnSurface else MochiTheme.colorScheme.onSurface
     Row(
         modifier = modifier
-            .height(26.dp)
+            .heightIn(min = 26.dp)
             .clip(MochiCapsule)
             .background(bg)
-            .padding(horizontal = 10.dp),
+            .padding(horizontal = 10.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -188,9 +190,10 @@ fun NikonCameraHeroCard(
     showPrimaryHub: Boolean,
     onPrimaryHubClick: () -> Unit,
     modifier: Modifier = Modifier,
+    accentOverride: Color? = null,
     headerTrailingExtra: (@Composable () -> Unit)? = null,
 ) {
-    val accent = MochiTheme.colorScheme.primary
+    val accent = accentOverride ?: resolveDarkSurfaceAccent(LocalNLinkAppearance.current.palette, MochiTheme.colorScheme)
     val statusDot = when {
         connected -> InstrumentConnectedGreen
         busy -> accent
@@ -288,7 +291,7 @@ fun NikonCameraHeroCard(
                 val hubContent = when {
                     connected -> InstrumentConnectedGreen
                     busy -> InstrumentRecordRed
-                    else -> MochiTheme.colorScheme.onPrimary
+                    else -> resolveDarkSurfaceOnAccent(accent)
                 }
                 Box(
                     modifier = Modifier
@@ -884,7 +887,7 @@ fun NLinkFilterPill(
             align = if (alignEnd) MochiAlign.End else MochiAlign.Start,
             liquidCover = true,
         ),
-        menuWidth = 176.dp,
+        menuWidth = 196.dp,
         buttonMinHeight = 34.dp,
         buttonPadding = PaddingValues(start = 12.dp, end = 10.dp),
         modifier = modifier,
@@ -927,17 +930,17 @@ fun NLinkInlineDropdownRow(
     subtitle: String? = null,
 ) {
     val isDark = MochiTheme.colorScheme.isDark
-    val pillBg = if (isDark) Color(0xFF232835) else Color(0xFFEEF0F5)
+    val primary = MochiTheme.colorScheme.primary
+    val defaults = MochiDropdownDefaults.dropdownColors()
     val pillFg = MochiTheme.colorScheme.onSurface
-    val panelBg = if (isDark) Color(0xFF212633) else Color.White
-    val selectedBg = if (isDark) InstrumentAccentGold.copy(alpha = 0.16f) else MochiTheme.colorScheme.primary.copy(alpha = 0.10f)
-    val selectedFg = if (isDark) InstrumentAccentGold else MochiTheme.colorScheme.primary
+    val selectedBg = primary.copy(alpha = if (isDark) 0.18f else 0.12f)
+    val selectedFg = primary
 
     val mochiItems = remember(options, selectedIndex) {
         options.mapIndexed { idx, opt ->
             MochiItem(
                 label = opt.title,
-                checked = idx == selectedIndex,
+                checked = selectedIndex >= 0 && idx == selectedIndex,
                 icon = opt.icon?.let { iconName ->
                     { tint -> MochiLucideIcon(iconName, tint = tint, size = 16.dp) }
                 },
@@ -956,11 +959,8 @@ fun NLinkInlineDropdownRow(
                 items = mochiItems,
                 onItemClick = onSelect,
                 selectedIndex = selectedIndex,
-                colors = MochiDropdownDefaults.dropdownColors(
-                    buttonColor = pillBg,
+                colors = defaults.copy(
                     buttonContentColor = pillFg,
-                    panelColor = panelBg,
-                    panelContentColor = MochiTheme.colorScheme.onSurface,
                     selectedColor = selectedBg,
                     selectedContentColor = selectedFg,
                 ),
@@ -969,7 +969,7 @@ fun NLinkInlineDropdownRow(
                     align = MochiAlign.End,
                     liquidCover = true,
                 ),
-                menuWidth = 192.dp,
+                menuWidth = 204.dp,
                 buttonMinHeight = 32.dp,
                 buttonPadding = PaddingValues(start = 12.dp, end = 9.dp),
             ) {
@@ -1089,19 +1089,25 @@ fun NLinkHorizontalDetentDial(
 ) {
     if (items.isEmpty()) return
     val safeSelected = selectedIndex.coerceIn(0, items.lastIndex)
+    val currentItems by rememberUpdatedState(items)
+    val currentSelected by rememberUpdatedState(safeSelected)
+    val currentOnSelect by rememberUpdatedState(onSelect)
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = safeSelected)
     val snapFling = rememberSnapFlingBehavior(lazyListState = listState)
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     var activeIdx by remember { mutableIntStateOf(safeSelected) }
-    var programmaticTarget by remember { mutableStateOf<Int?>(null) }
+    var isProgrammaticScroll by remember { mutableStateOf(false) }
 
     LaunchedEffect(safeSelected) {
         if (safeSelected != activeIdx && !listState.isScrollInProgress) {
             activeIdx = safeSelected
-            programmaticTarget = safeSelected
-            listState.scrollToItem(safeSelected)
-            programmaticTarget = null
+            isProgrammaticScroll = true
+            try {
+                listState.scrollToItem(safeSelected)
+            } finally {
+                isProgrammaticScroll = false
+            }
         }
     }
 
@@ -1116,30 +1122,41 @@ fun NLinkHorizontalDetentDial(
     }
 
     LaunchedEffect(listState) {
+        var userDragged = false
         snapshotFlow { centeredIndex to listState.isScrollInProgress }
             .distinctUntilChanged()
             .collect { (idx, scrolling) ->
-                if (programmaticTarget != null) return@collect
-                if (idx != activeIdx && idx in items.indices) {
+                if (isProgrammaticScroll) return@collect
+                if (scrolling) {
+                    userDragged = true
+                }
+                val validIdx = idx in currentItems.indices
+                if (validIdx && idx != activeIdx) {
                     activeIdx = idx
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 }
-                if (!scrolling && idx in items.indices && idx != safeSelected) {
-                    onSelect(idx)
+                if (!scrolling && userDragged) {
+                    userDragged = false
+                    if (validIdx && idx != currentSelected) {
+                        currentOnSelect(idx)
+                    }
                 }
             }
     }
 
     fun stepTo(target: Int) {
-        val clamped = target.coerceIn(0, items.lastIndex)
-        if (clamped == activeIdx && clamped == safeSelected) return
+        val clamped = target.coerceIn(0, currentItems.lastIndex)
+        if (clamped == activeIdx && clamped == currentSelected) return
         activeIdx = clamped
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        onSelect(clamped)
+        currentOnSelect(clamped)
         scope.launch {
-            programmaticTarget = clamped
-            listState.animateScrollToItem(clamped)
-            programmaticTarget = null
+            isProgrammaticScroll = true
+            try {
+                listState.animateScrollToItem(clamped)
+            } finally {
+                isProgrammaticScroll = false
+            }
         }
     }
 

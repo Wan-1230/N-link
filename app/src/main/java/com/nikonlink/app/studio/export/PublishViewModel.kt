@@ -7,9 +7,11 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.work.WorkManager
 import com.nikonlink.app.camera.gallery.CameraFile
 import com.nikonlink.app.camera.gallery.CameraFileFormat
 import com.nikonlink.app.camera.gallery.PreviewShareExporter.GpsPresence
+import com.nikonlink.app.camera.gallery.classifyFormat
 import com.nikonlink.app.camera.gallery.export.ExportQueue
 import com.nikonlink.app.camera.gallery.export.LutLibrary
 import com.nikonlink.app.camera.gallery.export.LutStore
@@ -23,19 +25,27 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import androidx.work.WorkManager
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
+
+internal data class BatchShareSummary(
+    val originalCount: Int = 0,
+    val keepGpsEditedCount: Int = 0,
+    val keepGpsAny: Boolean = false,
+)
 
 internal data class PublishSession(
     val draft: ShareDraft? = null,
@@ -49,9 +59,11 @@ internal data class PublishSession(
     val canRedo: Boolean = false,
     val stepIndex: Int = 1,
     val stepCount: Int = 1,
+    val shareSummary: BatchShareSummary = BatchShareSummary(),
 )
 
 internal data class PublishProgress(
+    val batchId: String = "",
     val save: Boolean,
     val directory: String,
     val total: Int,
@@ -68,8 +80,10 @@ internal data class PublishProgress(
     val optimized: Int = 0,
     val videoTotal: Int = 0,
     val accessFailures: Set<Int> = emptySet(),
+    val accessFailureItems: List<ShareDraft.ShareItem> = emptyList(),
+    val keepGpsAny: Boolean = false,
     val launchShare: Boolean = false,
-    val refreshAlbum: Boolean = false
+    val refreshAlbum: Boolean = false,
 )
 
 internal fun publishError(error: Throwable): String = when (error) {
@@ -83,13 +97,53 @@ internal fun publishError(error: Throwable): String = when (error) {
     else -> "处理失败，请检查文件格式后重试"
 }
 
+/** 从逐项冻结计划汇总原文件数量与保留 GPS 状态，确保批量分享确认弹窗与实际出片完全一致。 */
+internal fun summarizeBatchShare(
+    items: List<ShareDraft.ShareItem>,
+    editsForItem: (ShareDraft.ShareItem) -> PublishEdits,
+): BatchShareSummary {
+    var originalCount = 0
+    var keepGpsEditedCount = 0
+    var keepGpsAny = false
+    for (item in items) {
+        val edits = if (item.editable) editsForItem(item) else PublishEdits(quality = PublishQuality.ORIGINAL)
+        val isOriginal = !item.editable || edits.original
+        if (isOriginal) {
+            originalCount++
+            keepGpsAny = true
+        } else if (edits.keepGps) {
+            keepGpsEditedCount++
+            keepGpsAny = true
+        }
+    }
+    return BatchShareSummary(
+        originalCount = originalCount,
+        keepGpsEditedCount = keepGpsEditedCount,
+        keepGpsAny = keepGpsAny,
+    )
+}
+
 @HiltViewModel
 internal class PublishViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val settings: AppSettings,
     private val files: PublishFiles,
-    private val jobStore: ExportJobStore
+    private val jobStore: ExportJobStore,
 ) : ViewModel() {
+    private data class ActiveExportBatch(
+        val id: String,
+        val items: List<ShareDraft.ShareItem>,
+        val itemEdits: List<PublishEdits>,
+        val save: Boolean,
+        val directory: String,
+        val keepGpsAny: Boolean,
+    )
+
+    private data class HistoryWriteOp(
+        val epoch: Long,
+        val block: () -> List<EditedPhotoHistoryEntry>?,
+    )
+
     private val store = LutStore(File(context.filesDir, "luts"))
     private val historyStore = ColorEditHistoryStore(File(context.filesDir, "color_edit_history.json"))
     private val timelines = mutableMapOf<String, PhotoUndoTimeline>()
@@ -99,13 +153,54 @@ internal class PublishViewModel @Inject constructor(
     val history = _history.asStateFlow()
     private val _progress = MutableStateFlow<PublishProgress?>(null)
     val progress = _progress.asStateFlow()
+
+    private val historyEpoch = AtomicLong(0L)
+    private val historyChannel = Channel<HistoryWriteOp>(Channel.UNLIMITED)
+
     private var libraryJob: Job? = null
     private var batchJob: Job? = null
     private var requested: ShareDraft? = null
+    private var openVersion: Long = 0L
+    private var activeBatch: ActiveExportBatch? = null
     private var queue: ExportQueue? = null
-    private var jobId: String? = null
     private val outputs = sortedMapOf<Int, PublishOutput>()
     private val accessFailures = mutableSetOf<Int>()
+
+    private var lastEditMs: Long = 0L
+    private var lastEditKey: String? = null
+    private var lastEditTool: PublishTool? = null
+
+    init {
+        // 单一顺序写入管线：保证所有历史落盘与 _history 状态发布严格按用户操作顺序执行
+        viewModelScope.launch(Dispatchers.IO) {
+            for (op in historyChannel) {
+                if (op.epoch < historyEpoch.get()) continue
+                val updated = runCatching { op.block() }.getOrNull()
+                if (updated != null && op.epoch == historyEpoch.get()) {
+                    _history.value = updated
+                }
+            }
+        }
+        // 监听调色库（PreferenceLibrary）对 LUT 目录的变更，实时刷新编辑器 LUT 列表
+        viewModelScope.launch {
+            StudioLutCatalogBus.revision.drop(1).collect {
+                val refreshed = withContext(Dispatchers.IO) { runCatching { store.list() }.getOrNull() }
+                if (refreshed != null) {
+                    _session.update { it.copy(library = refreshed) }
+                }
+            }
+        }
+    }
+
+    fun hasUnfinishedExport(): Boolean {
+        val p = _progress.value ?: return false
+        return batchJob?.isActive == true || !p.finished
+    }
+
+    private fun enqueueHistoryWrite(block: () -> List<EditedPhotoHistoryEntry>?) {
+        val epoch = historyEpoch.get()
+        historyChannel.trySend(HistoryWriteOp(epoch, block))
+    }
 
     private fun currentItem(state: PublishSession = _session.value): ShareDraft.ShareItem? {
         val draft = state.draft ?: return null
@@ -118,83 +213,146 @@ internal class PublishViewModel @Inject constructor(
         return timelines.getOrPut(key) { PhotoUndoTimeline(fallback) }
     }
 
-    private fun recordPhotoHistoryAsync(item: ShareDraft.ShareItem, edits: PublishEdits, steps: Int) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val updated = historyStore.recordEdit(item, edits, steps)
-            _history.value = updated
-        }
+    private fun effectiveEditsFor(item: ShareDraft.ShareItem, fallback: PublishEdits): PublishEdits {
+        if (!item.editable) return PublishEdits(quality = PublishQuality.ORIGINAL)
+        return timelines[photoEditKey(item)]?.current ?: fallback
     }
 
-    fun open(draft: ShareDraft) {
-        if (requested == draft && _session.value.draft == draft) return
-        // 若正在进行另一份草稿，只清理未开始的导出结果，不丢弃持久化双层历史
-        if (batchJob?.isActive != true) {
-            libraryJob?.cancel()
+    private fun computeShareSummary(draft: ShareDraft?, fallback: PublishEdits): BatchShareSummary {
+        if (draft == null || draft.items.isEmpty()) return BatchShareSummary()
+        return summarizeBatchShare(draft.items) { item -> effectiveEditsFor(item, fallback) }
+    }
+
+    private fun recordPhotoHistoryAsync(item: ShareDraft.ShareItem, edits: PublishEdits, steps: Int) {
+        enqueueHistoryWrite { historyStore.recordEdit(item, edits, steps) }
+    }
+
+    /**
+     * 打开一份编辑草稿。若当前已有正在运行或已暂停的导出任务，拒绝强行换稿以免串单或丢恢复记录，
+     * 返回 false 以便调用方维持当前会话。
+     */
+    fun open(draft: ShareDraft): Boolean {
+        if (hasUnfinishedExport() && _session.value.draft != draft) {
+            _session.update { it.copy(message = "当前有未完成的出片任务，请先等待完成或停止后再切换照片") }
+            return false
+        }
+        if (requested == draft) {
+            // 同一草稿已打开或正在加载，仅静默刷新 LUT 列表
+            if (_session.value.draft == draft) {
+                viewModelScope.launch {
+                    val entries = withContext(Dispatchers.IO) { runCatching { store.list() }.getOrNull() }
+                    if (entries != null && _session.value.draft == draft) {
+                        _session.update { it.copy(library = entries) }
+                    }
+                }
+            }
+            return true
+        }
+        if (_progress.value?.finished == true) {
             discardResults()
         }
+        libraryJob?.cancel()
         requested = draft
+        val seq = ++openVersion
+        val existingKeys = timelines.keys.toSet()
+
         libraryJob = viewModelScope.launch {
-            val initial = try {
+            val loaded = try {
                 withContext(Dispatchers.IO) {
                     files.prepare()
                     val migrated = store.migrateLegacy(settings.exportLutName)
                     if (migrated != null && settings.exportLutId == null) settings.exportLutId = migrated.id
                     val entries = store.list()
-                    val firstItem = draft.items.firstOrNull()
                     val defaultEdits = if (draft.items.any { it.editable }) PublishEdits.restore(settings, store, entries)
                         else PublishEdits(quality = PublishQuality.ORIGINAL)
-
-                    // 为草稿中每张照片加载其独立的第一层编辑历史（若无历史则继承默认参数）
+                    var missingLut = false
+                    val resolvedMap = LinkedHashMap<String, PublishEdits>()
                     draft.items.forEach { item ->
                         val key = photoEditKey(item)
-                        if (key !in timelines) {
-                            val saved = historyStore.recipeFor(key)?.toPublishEdits(store, entries)
-                            val initialForItem = saved ?: if (item.editable) defaultEdits
-                                else PublishEdits(quality = PublishQuality.ORIGINAL)
-                            timelines[key] = PhotoUndoTimeline(initialForItem)
+                        if (key !in existingKeys) {
+                            val savedRecipe = historyStore.recipeFor(item)
+                            if (savedRecipe?.hasMissingLut(entries) == true) missingLut = true
+                            val initialForItem = savedRecipe?.toPublishEdits(store, entries)
+                                ?: if (item.editable) defaultEdits else PublishEdits(quality = PublishQuality.ORIGINAL)
+                            resolvedMap[key] = initialForItem
                         }
                     }
-
-                    val activeTimeline = firstItem?.let { timelineFor(it, defaultEdits) }
-                    val edits = activeTimeline?.current ?: defaultEdits
-                    if (firstItem != null) {
-                        val updated = historyStore.recordEdit(firstItem, edits, activeTimeline?.stepCount ?: 1)
-                        _history.value = updated
-                    }
-                    val missing = settings.exportLutId != null && edits.lutEntry == null && !edits.original
-                    PublishSession(
-                        draft = draft,
-                        edits = edits,
-                        library = entries,
-                        message = if (missing) "原调色文件不可读，请重新选择" else null,
-                        currentIndex = 0,
-                        activeTool = null,
-                        canUndo = activeTimeline?.canUndo == true,
-                        canRedo = activeTimeline?.canRedo == true,
-                        stepIndex = activeTimeline?.stepIndex ?: 1,
-                        stepCount = activeTimeline?.stepCount ?: 1,
-                    )
+                    Triple(entries, defaultEdits, resolvedMap to missingLut)
                 }
             } catch (e: Throwable) {
+                if (seq != openVersion) return@launch
                 val quality = if (draft.items.any { it.editable }) PublishQuality.STANDARD else PublishQuality.ORIGINAL
-                PublishSession(draft, PublishEdits(quality), message = publishError(e))
+                val fallback = PublishEdits(quality)
+                _session.value = PublishSession(
+                    draft = draft,
+                    edits = fallback,
+                    message = publishError(e),
+                    shareSummary = computeShareSummary(draft, fallback),
+                )
+                return@launch
             }
-            _session.value = initial
+
+            if (seq != openVersion) return@launch
+            val (entries, defaultEdits, mapAndMissing) = loaded
+            val (resolvedMap, missingSavedLut) = mapAndMissing
+
+            // 仅在主线程填充可变 timelines，彻底避免 IO 线程并发写 MutableMap
+            resolvedMap.forEach { (key, initialEdits) ->
+                if (key !in timelines) {
+                    timelines[key] = PhotoUndoTimeline(initialEdits)
+                }
+            }
+
+            val firstItem = draft.items.firstOrNull()
+            val activeTimeline = firstItem?.let { timelineFor(it, defaultEdits) }
+            val edits = activeTimeline?.current ?: defaultEdits
+            if (firstItem != null) {
+                // 保留磁盘已有配方（避免缺失 LUT 时被静默覆盖为空），仅更新活跃项与入口元数据
+                val steps = activeTimeline?.stepCount ?: 1
+                enqueueHistoryWrite {
+                    historyStore.ensureActiveEntry(firstItem, edits, steps, preserveExistingRecipe = true)
+                }
+            }
+            val missingGlobalLut = settings.exportLutId != null && edits.lutEntry == null && !edits.original &&
+                historyStore.recipeFor(firstItem?.let(::photoEditKey).orEmpty()) == null
+            val missingNote = if (missingSavedLut || missingGlobalLut) "原调色文件不可读，请重新选择" else null
+
+            _session.value = PublishSession(
+                draft = draft,
+                edits = edits,
+                library = entries,
+                message = missingNote,
+                currentIndex = 0,
+                activeTool = null,
+                canUndo = activeTimeline?.canUndo == true,
+                canRedo = activeTimeline?.canRedo == true,
+                stepIndex = activeTimeline?.stepIndex ?: 1,
+                stepCount = activeTimeline?.stepCount ?: 1,
+                shareSummary = computeShareSummary(draft, edits),
+            )
         }
+        return true
     }
 
     fun close() {
         val active = batchJob?.isActive == true
         libraryJob?.cancel()
         batchJob?.cancel()
-        if (active) {
-            val recoveryId = jobId
-            recoveryId?.let { ExportRecoveryWorker.schedule(WorkManager.getInstance(context), it) }
-            jobId = null
+        val batch = activeBatch
+        if (active && batch != null) {
+            if (batch.save) {
+                ExportRecoveryWorker.schedule(WorkManager.getInstance(context), batch.id)
+            } else {
+                // 分享任务中断时不静默写入系统相册，清理未完成记录
+                jobStore.remove(batch.id)
+            }
+            activeBatch = null
         } else {
-            jobId?.let(jobStore::remove)
+            batch?.id?.let(jobStore::remove)
+            activeBatch = null
         }
         requested = null
+        openVersion++
         discardResults()
         _session.value = PublishSession()
     }
@@ -208,6 +366,7 @@ internal class PublishViewModel @Inject constructor(
         val timeline = timelineFor(item, if (item.editable) state.edits else PublishEdits(quality = PublishQuality.ORIGINAL))
         val nextEdits = timeline.current
         val nextTool = if (!item.editable && state.activeTool != PublishTool.OUTPUT) null else state.activeTool
+        lastEditKey = null
         _session.update {
             it.copy(
                 currentIndex = nextIndex,
@@ -217,27 +376,41 @@ internal class PublishViewModel @Inject constructor(
                 canRedo = timeline.canRedo,
                 stepIndex = timeline.stepIndex,
                 stepCount = timeline.stepCount,
+                shareSummary = computeShareSummary(draft, nextEdits),
             )
         }
-        viewModelScope.launch(Dispatchers.IO) {
-            historyStore.markActive(photoEditKey(item))
+        val steps = timeline.stepCount
+        enqueueHistoryWrite {
+            historyStore.ensureActiveEntry(item, nextEdits, steps, preserveExistingRecipe = true)
         }
     }
 
     fun setTool(tool: PublishTool?) {
         if (tool == null) rememberEdits()
+        lastEditTool = tool
         _session.update { it.copy(activeTool = tool) }
     }
 
     fun edit(edits: PublishEdits) {
         if (_progress.value != null || _session.value.busy) return
-        val item = currentItem()
+        val state = _session.value
+        val item = currentItem(state)
         if (item == null) {
             _session.update { it.copy(edits = edits) }
             return
         }
-        val timeline = timelineFor(item, _session.value.edits)
-        timeline.push(edits)
+        val key = photoEditKey(item)
+        val timeline = timelineFor(item, state.edits)
+        val now = System.currentTimeMillis()
+        val sameBurst = key == lastEditKey &&
+            state.activeTool == lastEditTool &&
+            (now - lastEditMs) in 0L..380L &&
+            timeline.canUndo
+        val changed = if (sameBurst) timeline.replaceCurrent(edits) else timeline.push(edits)
+        lastEditMs = now
+        lastEditKey = key
+        lastEditTool = state.activeTool
+        if (!changed) return
         _session.update {
             it.copy(
                 edits = edits,
@@ -245,6 +418,7 @@ internal class PublishViewModel @Inject constructor(
                 canRedo = timeline.canRedo,
                 stepIndex = timeline.stepIndex,
                 stepCount = timeline.stepCount,
+                shareSummary = computeShareSummary(state.draft, edits),
             )
         }
         recordPhotoHistoryAsync(item, edits, timeline.stepCount)
@@ -252,9 +426,11 @@ internal class PublishViewModel @Inject constructor(
 
     fun undo() {
         if (_progress.value != null || _session.value.busy) return
-        val item = currentItem() ?: return
+        val state = _session.value
+        val item = currentItem(state) ?: return
         val timeline = timelines[photoEditKey(item)] ?: return
         val previous = timeline.undo() ?: return
+        lastEditKey = null
         _session.update {
             it.copy(
                 edits = previous,
@@ -262,6 +438,7 @@ internal class PublishViewModel @Inject constructor(
                 canRedo = timeline.canRedo,
                 stepIndex = timeline.stepIndex,
                 stepCount = timeline.stepCount,
+                shareSummary = computeShareSummary(state.draft, previous),
             )
         }
         recordPhotoHistoryAsync(item, previous, timeline.stepCount)
@@ -269,9 +446,11 @@ internal class PublishViewModel @Inject constructor(
 
     fun redo() {
         if (_progress.value != null || _session.value.busy) return
-        val item = currentItem() ?: return
+        val state = _session.value
+        val item = currentItem(state) ?: return
         val timeline = timelines[photoEditKey(item)] ?: return
         val next = timeline.redo() ?: return
+        lastEditKey = null
         _session.update {
             it.copy(
                 edits = next,
@@ -279,28 +458,41 @@ internal class PublishViewModel @Inject constructor(
                 canRedo = timeline.canRedo,
                 stepIndex = timeline.stepIndex,
                 stepCount = timeline.stepCount,
+                shareSummary = computeShareSummary(state.draft, next),
             )
         }
         recordPhotoHistoryAsync(item, next, timeline.stepCount)
     }
 
-    /** 多图批量编辑时，一键把当前照片的参数同步应用到本批其余可编辑照片。 */
+    /** 多图批量编辑时，一键把当前照片的参数同步应用到本批其余可编辑照片，单次原子落盘且保持当前活跃键不变。 */
     fun applyCurrentEditsToAll() {
         val state = _session.value
         val draft = state.draft ?: return
         if (draft.items.size <= 1 || state.busy || _progress.value != null) return
         val source = state.edits
-        var applied = 0
+        val activeItem = currentItem(state) ?: draft.items.first()
+        val activeKey = photoEditKey(activeItem)
+        val batchRecords = mutableListOf<Triple<ShareDraft.ShareItem, PublishEdits, Int>>()
         draft.items.forEach { item ->
             if (item.editable) {
                 val tl = timelineFor(item, source)
                 tl.push(source)
-                recordPhotoHistoryAsync(item, source, tl.stepCount)
-                applied++
+                batchRecords.add(Triple(item, source, tl.stepCount))
             }
         }
-        if (applied > 0) {
-            _session.update { it.copy(message = "已将当前调色方案同步到本批 $applied 张照片") }
+        if (batchRecords.isNotEmpty()) {
+            enqueueHistoryWrite { historyStore.recordBatch(batchRecords, activeKey) }
+            val activeTl = timelines[activeKey]
+            _session.update {
+                it.copy(
+                    canUndo = activeTl?.canUndo == true,
+                    canRedo = activeTl?.canRedo == true,
+                    stepIndex = activeTl?.stepIndex ?: it.stepIndex,
+                    stepCount = activeTl?.stepCount ?: it.stepCount,
+                    shareSummary = computeShareSummary(draft, source),
+                    message = "已将当前调色方案同步到本批 ${batchRecords.size} 张照片",
+                )
+            }
         }
     }
 
@@ -309,8 +501,7 @@ internal class PublishViewModel @Inject constructor(
         val item = entry.toShareItem(cameraPhotos) ?: return null
         val origin = if (item.cameraFile != null) ShareDraft.Origin.CAMERA else ShareDraft.Origin.LOCAL
         val draft = ShareDraft(items = listOf(item), origin = origin)
-        open(draft)
-        return draft
+        return if (open(draft)) draft else null
     }
 
     /** 当应用重启或首次点进「调色」Tab 时，若存在上次活跃编辑照片则自动续接。 */
@@ -321,40 +512,84 @@ internal class PublishViewModel @Inject constructor(
         return openFromHistory(last, cameraPhotos)
     }
 
-    /** 从系统照片选择器直接导入一张本地照片进入调色工作台。 */
-    fun openLocalUri(uri: Uri): ShareDraft {
-        val name = fileName(uri).ifBlank { "IMG_${System.currentTimeMillis()}.JPG" }
-        val item = ShareDraft.ShareItem(
-            fileName = name,
-            size = 0L,
-            format = CameraFileFormat.JPEG,
+    /** 异步在 IO 线程解析本地文档 URI 的真实文件名、字节大小与格式后打开编辑草稿。 */
+    fun openLocalUriAsync(uri: Uri, onReady: (ShareDraft) -> Unit) {
+        viewModelScope.launch {
+            val item = withContext(Dispatchers.IO) { resolveLocalShareItem(uri) }
+            val draft = ShareDraft(items = listOf(item), origin = ShareDraft.Origin.LOCAL)
+            if (open(draft)) {
+                onReady(draft)
+            }
+        }
+    }
+
+    private fun resolveLocalShareItem(uri: Uri): ShareDraft.ShareItem {
+        var displayName = ""
+        var fileSize = 0L
+        runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
+                        displayName = cursor.getString(nameIdx).replace(Regex("""[\p{Cntrl}]"""), " ")
+                    }
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                        fileSize = cursor.getLong(sizeIdx).coerceAtLeast(0L)
+                    }
+                }
+            }
+        }
+        val finalName = displayName.ifBlank {
+            uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { null }
+                ?: "IMG_${System.currentTimeMillis()}.JPG"
+        }
+        val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty()
+        val format = when {
+            mime.startsWith("video/", ignoreCase = true) -> CameraFileFormat.VIDEO
+            mime.equals("image/jpeg", ignoreCase = true) || mime.equals("image/jpg", ignoreCase = true) -> CameraFileFormat.JPEG
+            else -> classifyFormat(0, finalName).let { classified ->
+                if (classified == CameraFileFormat.OTHER && mime.startsWith("image/", ignoreCase = true)) {
+                    CameraFileFormat.JPEG
+                } else classified
+            }
+        }
+        return ShareDraft.ShareItem(
+            fileName = finalName,
+            size = fileSize,
+            format = format,
             cameraFile = null,
             localUri = uri.toString(),
         )
-        val draft = ShareDraft(items = listOf(item), origin = ShareDraft.Origin.LOCAL)
-        open(draft)
-        return draft
     }
 
+    /** 仅删除第二层归档历史，绝不破坏当前活跃编辑批次的内存时间线与撤销栈。 */
     fun removeHistoryEntry(key: String) {
-        timelines.remove(key)
-        viewModelScope.launch(Dispatchers.IO) {
-            _history.value = historyStore.remove(key)
-        }
+        enqueueHistoryWrite { historyStore.remove(key) }
     }
 
+    /** 清空第二层归档历史并抬高版本屏障，丢弃此前排队的陈旧写入，不破坏当前活跃批次时间线。 */
     fun clearHistory() {
-        timelines.clear()
-        viewModelScope.launch(Dispatchers.IO) {
-            _history.value = historyStore.clearAll()
-        }
+        val nextEpoch = historyEpoch.incrementAndGet()
+        _history.value = emptyList()
+        historyChannel.trySend(HistoryWriteOp(nextEpoch) { historyStore.clearAll() })
     }
 
     fun rememberEdits() {
-        val edits = _session.value.edits
+        val state = _session.value
+        val edits = state.edits
         if (!edits.original && !edits.lossless) edits.persist(settings)
-        val item = currentItem() ?: return
-        val steps = timelines[photoEditKey(item)]?.stepCount ?: 1
+        val item = currentItem(state) ?: return
+        val key = photoEditKey(item)
+        // 若用户刚清空过归档且没有继续改动，不因离页自动把已清空记录重新写回历史列表
+        if (_history.value.none { it.key == key } && timelines[key]?.canUndo != true) return
+        val steps = timelines[key]?.stepCount ?: 1
         recordPhotoHistoryAsync(item, edits, steps)
     }
 
@@ -363,30 +598,64 @@ internal class PublishViewModel @Inject constructor(
     suspend fun preview(item: ShareDraft.ShareItem, original: Boolean) =
         withContext(Dispatchers.IO) { files.preview(item, original) }
 
-    private fun changeLibrary(block: suspend (PublishSession) -> PublishSession) {
+    private fun changeLibrary(
+        notifyCatalog: Boolean = false,
+        block: suspend (PublishSession) -> PublishSession,
+    ) {
         if (_session.value.busy || _progress.value != null) return
         val state = _session.value.copy(message = null)
+        val targetDraft = state.draft
+        val targetItem = currentItem(state)
+        val targetKey = targetItem?.let(::photoEditKey)
         _session.value = state.copy(busy = true)
         libraryJob = viewModelScope.launch {
             try {
-                val updated = withContext(Dispatchers.IO) { block(state).copy(library = store.list()) }
-                val item = currentItem(updated)
-                val finalState = if (item != null && updated.edits != state.edits) {
-                    val tl = timelineFor(item, state.edits)
+                val updated = withContext(Dispatchers.IO) {
+                    val result = block(state)
+                    val entries = store.list()
+                    if (notifyCatalog) StudioLutCatalogBus.notifyChanged()
+                    result.copy(library = entries)
+                }
+                val latest = _session.value
+                // 若异步执行期间用户已切换照片或草稿，仅更新库列表与目标照片时间线，不覆盖新照片参数
+                val stillSameTarget = latest.draft == targetDraft &&
+                    currentItem(latest)?.let(::photoEditKey) == targetKey
+                if (targetItem != null && updated.edits != state.edits) {
+                    val tl = timelineFor(targetItem, state.edits)
                     tl.push(updated.edits)
-                    recordPhotoHistoryAsync(item, updated.edits, tl.stepCount)
-                    updated.copy(
-                        canUndo = tl.canUndo,
-                        canRedo = tl.canRedo,
-                        stepIndex = tl.stepIndex,
-                        stepCount = tl.stepCount,
-                    )
-                } else updated
-                _session.value = finalState
+                    recordPhotoHistoryAsync(targetItem, updated.edits, tl.stepCount)
+                    if (stillSameTarget) {
+                        _session.value = updated.copy(
+                            busy = false,
+                            canUndo = tl.canUndo,
+                            canRedo = tl.canRedo,
+                            stepIndex = tl.stepIndex,
+                            stepCount = tl.stepCount,
+                            shareSummary = computeShareSummary(latest.draft, updated.edits),
+                        )
+                    } else {
+                        _session.update {
+                            it.copy(
+                                busy = false,
+                                library = updated.library,
+                                message = updated.message,
+                                shareSummary = computeShareSummary(it.draft, it.edits),
+                            )
+                        }
+                    }
+                } else {
+                    _session.update {
+                        it.copy(
+                            busy = false,
+                            library = updated.library,
+                            message = updated.message,
+                        )
+                    }
+                }
             } catch (e: Throwable) {
                 val reason = publishError(e)
                 val entries = withContext(Dispatchers.IO) { runCatching { store.list() }.getOrDefault(state.library) }
-                _session.value = state.copy(library = entries, message = reason)
+                _session.update { it.copy(busy = false, library = entries, message = reason) }
             }
         }
     }
@@ -421,7 +690,7 @@ internal class PublishViewModel @Inject constructor(
 
     fun selectLut(entry: LutLibrary.Entry) = changeLibrary { select(it, entry) }
 
-    fun importLut(uri: Uri) = changeLibrary { state ->
+    fun importLut(uri: Uri) = changeLibrary(notifyCatalog = true) { state ->
         val name = LutLibrary.nameOf(fileName(uri))
         val text = readLimited(uri, LutStore.MAX_BYTES).toString(Charsets.UTF_8).removePrefix("\uFEFF")
         val entry = store.import(name, LutLibrary.CATEGORY_UNCATEGORIZED, text)
@@ -429,14 +698,14 @@ internal class PublishViewModel @Inject constructor(
         select(state, entry)
     }
 
-    fun importFolder(uri: Uri) = changeLibrary { state ->
+    fun importFolder(uri: Uri) = changeLibrary(notifyCatalog = true) { state ->
         val result = LutFolderImport.importTree(context.contentResolver, uri, store)
         val note = if (result.scanned == 0) "所选目录及一级子目录中没有可读的 .cube 文件"
             else "已导入 ${result.imported.distinctBy { it.id }.size} 款，失败 ${result.failed} 个"
         state.copy(message = note)
     }
 
-    fun manageLut(entry: LutLibrary.Entry, newName: String?) = changeLibrary { state ->
+    fun manageLut(entry: LutLibrary.Entry, newName: String?) = changeLibrary(notifyCatalog = true) { state ->
         val edits = state.edits
         if (newName == null) {
             store.delete(entry.id)
@@ -462,13 +731,15 @@ internal class PublishViewModel @Inject constructor(
         val name = preset.name.ifBlank { Np3.nameFromFile(fileName(uri)) }
         state.copy(
             edits = state.edits.copy(curveName = name, options = state.edits.options.copy(np3Curve = preset.curve)),
-            message = if (Np3Curve.isIdentity(preset.curve)) "这条曲线接近原始影调" else null
+            message = if (Np3Curve.isIdentity(preset.curve)) "这条曲线接近原始影调" else null,
         )
     }
 
     fun importLogo(uri: Uri) = changeLibrary { state ->
         val bitmap = PublishRenderer.decode(ImageDecoder.createSource(context.contentResolver, uri), 768)
-        val file = File.createTempFile("mark_", ".png", File(context.cacheDir, "publish"))
+        // 水印图片持久化至 filesDir/watermarks，避免 cacheDir 48 小时清理后历史配方找不到素材
+        val watermarkDir = File(context.filesDir, "watermarks").apply { mkdirs() }
+        val file = File.createTempFile("mark_", ".png", watermarkDir)
         try {
             if (!file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }) {
                 throw PublishFailure("水印图读取失败")
@@ -488,16 +759,40 @@ internal class PublishViewModel @Inject constructor(
         val draft = state.draft ?: return
         if (draft.items.isEmpty() || state.busy || _progress.value != null) return
         rememberEdits()
-        queue = ExportQueue(draft.items.map { it.fileName })
-        jobId = jobStore.newId()
-        jobStore.create(jobId!!, save, settings.savePath, draft.items, state.edits)
-        _progress.value = PublishProgress(save, settings.savePath, draft.count, 0, 0)
+
+        // 在任务创建瞬间冻结每张照片各自的来源与完整配方，前台、暂停恢复、重试与 Worker 严格共用同一份计划
+        val frozenItems = draft.items.toList()
+        val frozenEdits = frozenItems.map { item -> effectiveEditsFor(item, state.edits) }
+        val summary = summarizeBatchShare(frozenItems) { item ->
+            val idx = frozenItems.indexOf(item)
+            frozenEdits.getOrElse(idx) { state.edits }
+        }
+        val id = jobStore.newId()
+        val directory = settings.savePath
+        activeBatch = ActiveExportBatch(
+            id = id,
+            items = frozenItems,
+            itemEdits = frozenEdits,
+            save = save,
+            directory = directory,
+            keepGpsAny = summary.keepGpsAny,
+        )
+        queue = ExportQueue(frozenItems.map { it.fileName })
+        jobStore.create(id, save, directory, frozenItems, state.edits, frozenEdits)
+        _progress.value = PublishProgress(
+            batchId = id,
+            save = save,
+            directory = directory,
+            total = frozenItems.size,
+            done = 0,
+            failed = 0,
+            keepGpsAny = summary.keepGpsAny,
+        )
         runQueue()
     }
 
     private fun runQueue() {
-        val state = _session.value
-        val draft = state.draft ?: return
+        val batch = activeBatch ?: return
         val tasks = queue ?: return
         val progress = _progress.value ?: return
         if (batchJob?.isActive == true) return
@@ -507,17 +802,23 @@ internal class PublishViewModel @Inject constructor(
             for (task in remaining) {
                 if (tasks.shouldStop()) break
                 tasks.start(task.index)
-                jobId?.let { jobStore.update(it, tasks.snapshot()) }
+                jobStore.update(batch.id, tasks.snapshot())
                 _progress.value = progress.copy(
-                    active = task.name, done = tasks.doneCount(), failed = tasks.failedCount(),
-                    paused = false, pausing = false, finished = false, failures = emptyList(),
-                    launchShare = false, refreshAlbum = false
+                    active = task.name,
+                    done = tasks.doneCount(),
+                    failed = tasks.failedCount(),
+                    paused = false,
+                    pausing = false,
+                    finished = false,
+                    failures = emptyList(),
+                    launchShare = false,
+                    refreshAlbum = false,
                 )
                 try {
-                    val item = draft.items[task.index]
-                    val itemEdits = timelines[photoEditKey(item)]?.current ?: state.edits
+                    val item = batch.items[task.index]
+                    val itemEdits = batch.itemEdits[task.index]
                     val output = withContext(Dispatchers.IO) {
-                        files.output(item, itemEdits, progress.save, progress.directory)
+                        files.output(item, itemEdits, batch.save, batch.directory)
                     }
                     outputs[task.index] = output
                     tasks.finish(task.index, true)
@@ -527,25 +828,31 @@ internal class PublishViewModel @Inject constructor(
                     if (e is SecurityException) accessFailures += task.index
                     tasks.finish(task.index, false, reason)
                 }
-                jobId?.let { jobStore.update(it, tasks.snapshot()) }
+                jobStore.update(batch.id, tasks.snapshot())
             }
             val paused = !tasks.cancelled && tasks.pauseAfterCurrent && tasks.activeCount() > 0
             val finished = !paused
+            val failedItems = accessFailures.mapNotNull { batch.items.getOrNull(it) }
             _progress.value = progress.copy(
-                done = tasks.doneCount(), failed = tasks.failedCount(), active = null, paused = paused,
-                pausing = false, stopping = tasks.cancelled, finished = finished,
+                done = tasks.doneCount(),
+                failed = tasks.failedCount(),
+                active = null,
+                paused = paused,
+                pausing = false,
+                stopping = tasks.cancelled,
+                finished = finished,
                 failures = tasks.snapshot().filter { it.state == ExportQueue.State.FAILED },
                 missing = outputs.values.count { it.gps == GpsPresence.MISSING },
                 unreadable = outputs.values.count { it.gps == GpsPresence.UNREADABLE },
                 optimized = outputs.values.count { it.remuxed == true },
                 videoTotal = outputs.values.count { it.remuxed != null },
                 accessFailures = accessFailures.toSet(),
-                launchShare = finished && !progress.save && tasks.doneCount() == draft.count && !tasks.cancelled,
-                refreshAlbum = finished && progress.save && outputs.isNotEmpty()
+                accessFailureItems = failedItems,
+                launchShare = finished && !batch.save && tasks.doneCount() == batch.items.size && !tasks.cancelled,
+                refreshAlbum = finished && batch.save && outputs.isNotEmpty(),
             )
             if (finished) {
-                jobId?.let(jobStore::remove)
-                jobId = null
+                jobStore.remove(batch.id)
             }
         }
     }
@@ -558,11 +865,14 @@ internal class PublishViewModel @Inject constructor(
 
     fun stop() {
         queue?.cancel()
-        jobId?.let(jobStore::remove)
-        jobId = null
+        activeBatch?.id?.let(jobStore::remove)
         _progress.update {
-            it?.copy(stopping = true, paused = false, finished = it.paused,
-                refreshAlbum = it.paused && it.save && it.done > 0)
+            it?.copy(
+                stopping = true,
+                paused = false,
+                finished = it.paused,
+                refreshAlbum = it.paused && it.save && it.done > 0,
+            )
         }
     }
 
@@ -587,8 +897,8 @@ internal class PublishViewModel @Inject constructor(
         outputs.clear()
         accessFailures.clear()
         queue = null
-        jobId?.let(jobStore::remove)
-        jobId = null
+        activeBatch?.id?.let(jobStore::remove)
+        activeBatch = null
         _progress.value = null
     }
 }

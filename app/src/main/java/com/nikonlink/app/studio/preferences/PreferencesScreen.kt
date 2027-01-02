@@ -261,11 +261,16 @@ private fun AppearancePreferences() {
     }
 
     PrefSection("质感与暗房") {
+        val glassDetail = if (appearance.reduceTransparency) {
+            "系统已开启「降低透明度」，当前自动退化为纯色材质"
+        } else {
+            "底栏、相册选片工具栏与悬浮胶囊启用折射毛玻璃"
+        }
         PrefSwitch(
             Icons.Outlined.BlurOn,
             "液态玻璃质感",
-            appearance.glassEnabled,
-            "底栏、相册选片工具栏与悬浮胶囊启用折射毛玻璃",
+            appearance.glassEnabled && !appearance.reduceTransparency,
+            glassDetail,
         ) { enabled ->
             UiFlags.prefs(context).edit().putBoolean(UiFlags.CLASSIC, !enabled).apply()
             UiFlags.notifyChanged()
