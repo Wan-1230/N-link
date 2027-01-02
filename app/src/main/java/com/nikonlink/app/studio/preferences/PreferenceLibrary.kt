@@ -48,9 +48,10 @@ internal fun PreferenceLibrary(values: PreferenceSnapshot, settings: AppSettings
     var rename by remember { mutableStateOf<LutLibrary.Entry?>(null) }
     var remove by remember { mutableStateOf<LutLibrary.Entry?>(null) }
     var filterPreviewOpen by remember { mutableStateOf(false) }
+    val bottomClearance = ui.feice.mochi.navigation.MochiTabScaffoldDefaults.contentBottomPadding()
     LazyColumn(
         Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp)
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = bottomClearance + 24.dp)
     ) {
         item("builtinFilter") {
             val selected = CuratedFilters.byId(values.filterId)

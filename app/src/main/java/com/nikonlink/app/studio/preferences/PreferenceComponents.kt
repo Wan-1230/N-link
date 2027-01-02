@@ -18,11 +18,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.nikonlink.app.ui.mochi.NLinkInlineDropdownRow
+import com.nikonlink.app.ui.mochi.NLinkSheetOption
+import kotlinx.collections.immutable.toImmutableList
+import ui.feice.mochi.basic.MochiSwitch
 import kotlin.math.roundToInt
 
 @Composable
@@ -91,7 +96,12 @@ internal fun PrefSwitch(
     PrefLine(
         icon, title, detail,
         modifier = Modifier.toggleable(checked, role = Role.Switch, onValueChange = change),
-        trailing = { Switch(checked, onCheckedChange = null) }
+        trailing = {
+            // 外层整行已声明 Switch 语义，内层开关清除重复语义节点，避免 TalkBack 双重播报
+            Box(Modifier.clearAndSetSemantics {}) {
+                MochiSwitch(checked = checked, onCheckedChange = change)
+            }
+        },
     )
 }
 
@@ -105,6 +115,26 @@ internal fun PrefChoice(
     hint: String? = null,
     select: (String) -> Unit
 ) {
+    // 选项精简（≤ 6 项）时直接使用 Mochi 原生原位 Cover 下拉动效，告别厚重大底栏
+    if (choices.size in 2..6) {
+        var expanded by rememberSaveable { mutableStateOf(false) }
+        val selectedIndex = choices.indexOfFirst { it.first == current }
+        val selectedLabel = if (selectedIndex >= 0) choices[selectedIndex].second else "使用默认值"
+        val options = remember(choices) {
+            choices.map { (_, label) -> NLinkSheetOption(title = label) }.toImmutableList()
+        }
+        NLinkInlineDropdownRow(
+            title = title,
+            subtitle = hint,
+            value = selectedLabel.substringBefore(" · "),
+            expanded = expanded,
+            onExpandedChange = { expanded = it },
+            options = options,
+            selectedIndex = selectedIndex,
+            onSelect = { idx -> choices.getOrNull(idx)?.let { select(it.first) } },
+        )
+        return
+    }
     var open by rememberSaveable { mutableStateOf(false) }
     val selected = choices.firstOrNull { it.first == current }?.second ?: "使用默认值"
     PrefLine(icon, title, listOfNotNull(selected, hint).joinToString(" · ")) { open = true }

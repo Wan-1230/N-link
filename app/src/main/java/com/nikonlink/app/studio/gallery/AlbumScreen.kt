@@ -28,6 +28,15 @@ import com.nikonlink.app.camera.gallery.export.CuratedFilters
 import com.nikonlink.app.shared.common.AppSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import ui.feice.mochi.basic.MochiBarGroupItem
+import ui.feice.mochi.basic.MochiButton
+import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.MochiFloatingToolbar
+import ui.feice.mochi.basic.MochiToolbarScaffold
+import ui.feice.mochi.icons.MochiIconStyle
+import ui.feice.mochi.icons.MochiLucideIcon
+import ui.feice.mochi.navigation.MochiTabScaffoldDefaults
+import ui.feice.mochi.theme.MochiTheme
 
 @Composable
 fun AlbumScreen(
@@ -60,6 +69,8 @@ fun AlbumScreen(
     val loading = fetching || local.loading
     var day by rememberSaveable(source) { mutableStateOf<Long?>(null) }
     var bursts by rememberSaveable { mutableStateOf(false) }
+    var mediaScope by rememberSaveable { mutableStateOf(AlbumMediaScope.ALL) }
+    var formatScope by rememberSaveable { mutableStateOf(AlbumFormatScope.ALL) }
     var selecting by rememberSaveable(source) { mutableStateOf(selection.isNotEmpty()) }
     var previewKey by rememberSaveable(source) { mutableStateOf<String?>(null) }
     var pendingDelete by remember(source) { mutableStateOf<List<CameraFile>?>(null) }
@@ -82,11 +93,19 @@ fun AlbumScreen(
     }
     val hidden = if (isMarked && skip || source == AlbumSource.CAMERA && hide) hiddenKeys else emptySet()
 
-    LaunchedEffect(source, visible, raw, if (isMarked) records else null, local.files, online, hidden, filter, sort, day, bursts) {
+    LaunchedEffect(source, visible, raw, if (isMarked) records else null, local.files, online, hidden, filter, mediaScope, formatScope, sort, day, bursts, media.pairsEnabled) {
         val files = local.files
+        val pairsEnabled = media.pairsEnabled
         data = withContext(Dispatchers.Default) {
+            // 统一筛选管线：先在原始集合上应用保护/未下载/正交媒体×格式筛选，再执行 RAW+JPEG 配对与排序，
+            // 避免旧 PhotoFilter 或先配对后筛选导致「仅 JPG」/「仅视频」误清空。
+            val effectiveProtectOnly = source == AlbumSource.CAMERA &&
+                (filter == PhotoFilter.PROTECTED || filter == PhotoFilter.PROTECTED_ONLY)
             val filtered = when {
-                isLocal -> sortCameraFiles(files.filter(filter::matches), sort)
+                isLocal -> {
+                    val kept = files.filter { matchesOrthogonalAlbumFilter(it, mediaScope, formatScope) }
+                    sortCameraFiles(kept, sort)
+                }
                 isMarked && !online && raw.isEmpty() -> records.asSequence().map { it.albumFile() }
                     .distinctBy { it.handle }.filterNot { it.transferKey in hidden }.toList()
                 isMarked -> {
@@ -94,8 +113,17 @@ fun AlbumScreen(
                     visible.filter { PhotoMarkKeys.keyOf(it) in keys && it.transferKey !in hidden }
                 }
                 else -> {
-                    val cameraHandles = raw.mapTo(hashSetOf()) { it.handle }
-                    visible.filter { it.handle in cameraHandles && it.transferKey !in hidden }
+                    val kept = raw.filter { item ->
+                        item.transferKey !in hidden &&
+                            (!effectiveProtectOnly || filter.matches(item)) &&
+                            matchesOrthogonalAlbumFilter(item, mediaScope, formatScope)
+                    }
+                    val merged = if (pairsEnabled) {
+                        RawJpegPairing.applyMerge(kept, RawJpegPairing.plan(kept))
+                    } else {
+                        kept
+                    }
+                    sortCameraFiles(merged, sort)
                 }
             }
             AlbumGridData(filtered, source, sort, day, bursts)
@@ -111,7 +139,7 @@ fun AlbumScreen(
         val removed = selection - chosen.map { it.handle }.toSet()
         transfer.setSelectionRange(removed.toList(), false)
     }
-    LaunchedEffect(source, sort, filter, day, skip, hide, bursts) {
+    LaunchedEffect(source, sort, filter, mediaScope, formatScope, day, skip, hide, bursts) {
         if (prepared && !fullscreen) grid.scrollToItem(0)
     }
     LaunchedEffect(source, online) {
@@ -184,77 +212,163 @@ fun AlbumScreen(
                 )
             } else {
                 val visibility = this
-                Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-                    if (selecting) {
-                        StudioHeader("已选 ${chosen.size}", if (chosen.isEmpty()) "横滑选择，回滑还原" else null) {
-                            val all = chosen.size == data.files.size && chosen.isNotEmpty()
-                            TextButton(onClick = {
-                                if (all) transfer.clearSelection()
-                                else transfer.setSelectionRange(data.files.map { it.handle }, true)
-                            }) { Text(if (all) "全不选" else "全选") }
-                            StudioIcon(Icons.Outlined.Close, "退出选择", ::clearSelection)
-                        }
-                    } else {
-                        StudioHeader("相册", if (isLocal) "本机 · N-Link" else if (online) transfer.activeChannel() else "离线") {
-                            StudioIcon(Icons.Outlined.Checklist, "选择文件", { selecting = true }, data.files.isNotEmpty())
-                            StudioIcon(Icons.Outlined.Downloading, "传输队列", openQueue)
-                        }
-                    }
-                    AlbumSources(source) { album ->
-                        if (album != source) {
-                            if (filter == PhotoFilter.PROTECTED || filter == PhotoFilter.PROTECTED_ONLY) {
-                                transfer.setPhotoFilter(PhotoFilter.ALL)
+                val bottomClearance = MochiTabScaffoldDefaults.contentBottomPadding()
+                val queue by transfer.queue.collectAsStateWithLifecycle()
+                val transferState by transfer.transferState.collectAsStateWithLifecycle()
+                val queueSummary = remember(queue) { TransferQueueSummary.of(queue) }
+                val queuePillText = queueSummary.pillText(transferState is TransferState.Paused)
+                val allSelectedMarked = chosen.isNotEmpty() && chosen.all { it.handle in marked }
+
+                // Mochi 液态玻璃浮动工具栏容器：多选操作栏与传输队列胶囊均以液态玻璃悬浮于底栏上方
+                MochiToolbarScaffold(
+                    modifier = Modifier.fillMaxSize(),
+                    toolbar = {
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = bottomClearance + 10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            AnimatedVisibility(
+                                visible = !selecting && queuePillText != null,
+                                enter = fadeIn() + slideInVertically { it / 2 } + scaleIn(initialScale = 0.92f),
+                                exit = fadeOut() + slideOutVertically { it / 2 } + scaleOut(targetScale = 0.92f),
+                            ) {
+                                MochiButton(
+                                    onClick = openQueue,
+                                    style = MochiButtonStyle.ProminentGlass,
+                                    minHeight = 40.dp,
+                                ) {
+                                    Text(queuePillText ?: "")
+                                }
                             }
-                            clearSelection()
-                            transfer.setAlbum(album)
-                            grid.requestScrollToItem(0)
-                        }
-                    }
-                    PullToRefreshBox(
-                        isRefreshing = loading && data.files.isNotEmpty(),
-                        onRefresh = { if (!loading && !selecting) refresh() },
-                        modifier = Modifier.weight(1f).fillMaxWidth()
-                    ) {
-                        AlbumGrid(
-                            data, grid, transfer, media, source, online, selecting, selection, marked, savedHandles,
-                            this@SharedTransitionLayout, visibility,
-                            onSelect = { selecting = true },
-                            onOpen = { index ->
-                                previewKey = data.files[index].albumKey()
-                                setFullscreen(true)
-                            },
-                            toolbar = {
-                                AlbumToolbar(
-                                    transfer, media, local, source, online, data, day,
-                                    onDay = { day = it }, bursts = bursts, onBursts = { bursts = it },
-                                    refresh = { if (!loading) refresh() }, openDevice = openDevice
-                                )
-                            },
-                            empty = {
-                                AlbumEmpty(
-                                    source, loading || !prepared, online,
-                                    day != null || !isMarked && filter != PhotoFilter.ALL ||
-                                        source == AlbumSource.CAMERA && hide || isMarked && records.isNotEmpty() && skip,
-                                    refresh = ::refresh, openDevice = openDevice,
-                                    reset = {
-                                        day = null
-                                        if (isMarked) transfer.setSkipDownloadedInMarks(false)
-                                        else {
-                                            transfer.setPhotoFilter(PhotoFilter.ALL)
-                                            if (!isLocal) transfer.setOnlyNotDownloaded(false)
+                            AnimatedVisibility(
+                                visible = selecting,
+                                enter = fadeIn() + slideInVertically { it / 2 } + scaleIn(initialScale = 0.92f),
+                                exit = fadeOut() + slideOutVertically { it / 2 } + scaleOut(targetScale = 0.92f),
+                            ) {
+                                MochiFloatingToolbar {
+                                    if (!isLocal) {
+                                        MochiBarGroupItem(
+                                            onClick = ::download,
+                                            enabled = chosen.isNotEmpty() && online,
+                                            contentKey = "download",
+                                        ) {
+                                            MochiLucideIcon("download")
+                                        }
+                                        MochiBarGroupItem(
+                                            onClick = { mark(chosen) },
+                                            enabled = chosen.isNotEmpty(),
+                                            contentKey = if (allSelectedMarked) "star_filled" else "star",
+                                        ) {
+                                            MochiLucideIcon(
+                                                name = "star",
+                                                style = if (allSelectedMarked) MochiIconStyle.Filled else MochiIconStyle.Outline,
+                                            )
                                         }
                                     }
-                                )
+                                    MochiBarGroupItem(
+                                        onClick = { share(chosen) },
+                                        enabled = chosen.isNotEmpty(),
+                                        contentKey = "color_edit",
+                                    ) {
+                                        MochiLucideIcon("palette")
+                                    }
+                                    MochiBarGroupItem(
+                                        onClick = {
+                                            val all = chosen.size == data.files.size && chosen.isNotEmpty()
+                                            if (all) transfer.clearSelection()
+                                            else transfer.setSelectionRange(data.files.map { it.handle }, true)
+                                        },
+                                        contentKey = "select_all",
+                                    ) {
+                                        MochiLucideIcon("check-check")
+                                    }
+                                    MochiBarGroupItem(
+                                        onClick = { pendingDelete = chosen },
+                                        enabled = chosen.isNotEmpty() && (online || isLocal),
+                                        contentKey = "trash",
+                                    ) {
+                                        MochiLucideIcon("trash", tint = MochiTheme.colorScheme.error)
+                                    }
+                                }
                             }
-                        )
+                        }
+                    },
+                ) {
+                    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+                        if (selecting) {
+                            StudioHeader("已选 ${chosen.size}", if (chosen.isEmpty()) "横滑选择，回滑还原" else "点调色板图标直达调色工作台") {
+                                val all = chosen.size == data.files.size && chosen.isNotEmpty()
+                                TextButton(onClick = {
+                                    if (all) transfer.clearSelection()
+                                    else transfer.setSelectionRange(data.files.map { it.handle }, true)
+                                }) { Text(if (all) "全不选" else "全选") }
+                                StudioIcon(Icons.Outlined.Close, "退出选择", ::clearSelection)
+                            }
+                        } else {
+                            StudioHeader("相册", if (isLocal) "本机 · N-Link" else if (online) transfer.activeChannel() else "离线") {
+                                StudioIcon(Icons.Outlined.Checklist, "选择文件", { selecting = true }, data.files.isNotEmpty())
+                                StudioIcon(Icons.Outlined.Downloading, "传输队列", openQueue)
+                            }
+                        }
+                        AlbumSources(source) { album ->
+                            if (album != source) {
+                                if (filter == PhotoFilter.PROTECTED || filter == PhotoFilter.PROTECTED_ONLY) {
+                                    transfer.setPhotoFilter(PhotoFilter.ALL)
+                                }
+                                clearSelection()
+                                transfer.setAlbum(album)
+                                grid.requestScrollToItem(0)
+                            }
+                        }
+                        PullToRefreshBox(
+                            isRefreshing = loading && data.files.isNotEmpty(),
+                            onRefresh = { if (!loading && !selecting) refresh() },
+                            modifier = Modifier.weight(1f).fillMaxWidth()
+                        ) {
+                            AlbumGrid(
+                                data, grid, transfer, media, source, online, selecting, selection, marked, savedHandles,
+                                this@SharedTransitionLayout, visibility,
+                                extraBottomClearance = if (selecting || queuePillText != null) 88.dp else 16.dp,
+                                onSelect = { selecting = true },
+                                onOpen = { index ->
+                                    previewKey = data.files[index].albumKey()
+                                    setFullscreen(true)
+                                },
+                                toolbar = {
+                                    AlbumToolbar(
+                                        transfer, media, local, source, online, data, day,
+                                        onDay = { day = it }, bursts = bursts, onBursts = { bursts = it },
+                                        mediaScope = mediaScope, onMediaScope = { mediaScope = it },
+                                        formatScope = formatScope, onFormatScope = { formatScope = it },
+                                        refresh = { if (!loading) refresh() }, openDevice = openDevice
+                                    )
+                                },
+                                empty = {
+                                    AlbumEmpty(
+                                        source, loading || !prepared, online,
+                                        day != null ||
+                                            !isMarked && (filter != PhotoFilter.ALL || mediaScope != AlbumMediaScope.ALL ||
+                                                (mediaScope != AlbumMediaScope.VIDEOS && formatScope != AlbumFormatScope.ALL)) ||
+                                            source == AlbumSource.CAMERA && hide || isMarked && records.isNotEmpty() && skip,
+                                        refresh = ::refresh, openDevice = openDevice,
+                                        reset = {
+                                            day = null
+                                            mediaScope = AlbumMediaScope.ALL
+                                            formatScope = AlbumFormatScope.ALL
+                                            if (isMarked) transfer.setSkipDownloadedInMarks(false)
+                                            else {
+                                                transfer.setPhotoFilter(PhotoFilter.ALL)
+                                                if (!isLocal) transfer.setOnlyNotDownloaded(false)
+                                            }
+                                        }
+                                    )
+                                }
+                            )
+                        }
                     }
-                    if (selecting) {
-                        AlbumSelectionBar(
-                            transfer, media, source, chosen, marked, online, ::download,
-                            onMark = { mark(chosen) }, onShare = { share(chosen) },
-                            onDelete = { pendingDelete = chosen }
-                        )
-                    } else AlbumQueueLink(transfer, openQueue)
                 }
             }
         }

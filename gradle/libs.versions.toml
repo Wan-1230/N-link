@@ -1,23 +1,26 @@
 [versions]
-agp = "8.7.3"
-kotlin = "2.1.0"
-ksp = "2.1.0-1.0.29"
-hilt = "2.53.1"
+agp = "9.0.1"
+kotlin = "2.3.21"
+ksp = "2.3.2"
+hilt = "2.59.2"
 coroutines = "1.9.0"
-room = "2.6.1"
+room = "2.7.2"
 lifecycle = "2.8.7"
 navigation = "2.8.5"
 coreKtx = "1.15.0"
 appcompat = "1.7.0"
 material = "1.12.0"
 constraintlayout = "2.2.0"
-activityKtx = "1.9.3"
+activityKtx = "1.10.1"
 fragmentKtx = "1.8.5"
 workManager = "2.10.0"
 timber = "5.0.1"
 exifinterface = "1.3.7"
 viewpager2 = "1.1.0"
 robolectric = "4.16.1"
+composeBom = "2026.02.00"
+mochi = "0.7.0"
+collectionsImmutable = "0.5.2"
 
 [libraries]
 # AndroidX Core
@@ -27,6 +30,13 @@ material = { group = "com.google.android.material", name = "material", version.r
 androidx-constraintlayout = { group = "androidx.constraintlayout", name = "constraintlayout", version.ref = "constraintlayout" }
 androidx-activity-ktx = { group = "androidx.activity", name = "activity-ktx", version.ref = "activityKtx" }
 androidx-fragment-ktx = { group = "androidx.fragment", name = "fragment-ktx", version.ref = "fragmentKtx" }
+
+# Compose & Mochi UI
+androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
+mochi-compose = { group = "io.github.feice11", name = "mochi-compose", version.ref = "mochi" }
+mochi-icons = { group = "io.github.feice11", name = "mochi-icons", version.ref = "mochi" }
+kotlinx-collections-immutable = { group = "org.jetbrains.kotlinx", name = "kotlinx-collections-immutable", version.ref = "collectionsImmutable" }
+kotlin-metadata-jvm = { group = "org.jetbrains.kotlin", name = "kotlin-metadata-jvm", version.ref = "kotlin" }
 
 # Lifecycle
 lifecycle-viewmodel-ktx = { group = "androidx.lifecycle", name = "lifecycle-viewmodel-ktx", version.ref = "lifecycle" }

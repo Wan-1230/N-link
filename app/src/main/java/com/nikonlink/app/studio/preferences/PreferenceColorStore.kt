@@ -28,6 +28,18 @@ import javax.inject.Inject
 
 private val studioColorLock = Mutex()
 
+/**
+ * 调色库与调色工作台共享的 LUT 变更通知总线，保证在任一处导入、重命名或删除 LUT 后另一处立即同步。
+ */
+internal object StudioLutCatalogBus {
+    private val _revision = MutableStateFlow(0L)
+    val revision = _revision.asStateFlow()
+
+    fun notifyChanged() {
+        _revision.value = _revision.value + 1L
+    }
+}
+
 private fun AppSettings.selectLut(entry: LutLibrary.Entry?) {
     exportLutId = entry?.id
     exportLutName = entry?.name
@@ -78,6 +90,7 @@ internal class StudioColorStore @Inject constructor(
                             val selected = next.firstOrNull { it.id == settings.exportLutId }
                             if (selected != null && selected.name != settings.exportLutName) settings.selectLut(selected)
                             library.value = next
+                            StudioLutCatalogBus.notifyChanged()
                         }
                     }
                 }

@@ -3,6 +3,11 @@
 package com.nikonlink.app.studio
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -24,17 +29,56 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nikonlink.app.camera.gallery.*
+import com.nikonlink.app.ui.mochi.NLinkFilterPill
+import com.nikonlink.app.ui.mochi.NLinkSegmentBar
+import com.nikonlink.app.ui.mochi.NLinkSheetOption
+import kotlinx.collections.immutable.persistentListOf
+import ui.feice.mochi.basic.MochiSwitch
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
+
+/** 正交媒体维度筛选（与 [AlbumFormatScope] 独立组合，不会互相强制覆盖）。 */
+internal enum class AlbumMediaScope(val label: String, val pillLabel: String) {
+    ALL("全部媒体", "全部媒体"),
+    PHOTOS("仅照片", "仅照片"),
+    VIDEOS("仅视频", "仅视频"),
+}
+
+/** 正交照片格式维度筛选（当选择「仅视频」时自动收纳，其余情况仅过滤照片格式而不隐藏视频）。 */
+internal enum class AlbumFormatScope(val label: String, val pillLabel: String) {
+    ALL("全部格式", "全部格式"),
+    RAW("仅 RAW", "仅 RAW"),
+    JPG("仅 JPG", "仅 JPG"),
+}
+
+internal fun matchesOrthogonalAlbumFilter(
+    file: CameraFile,
+    mediaScope: AlbumMediaScope,
+    formatScope: AlbumFormatScope,
+): Boolean {
+    val isVideo = file.format == CameraFileFormat.VIDEO
+    when (mediaScope) {
+        AlbumMediaScope.PHOTOS -> if (isVideo) return false
+        AlbumMediaScope.VIDEOS -> return isVideo
+        AlbumMediaScope.ALL -> Unit
+    }
+    if (isVideo) return true
+    return when (formatScope) {
+        AlbumFormatScope.ALL -> true
+        AlbumFormatScope.RAW -> file.format == CameraFileFormat.RAW
+        AlbumFormatScope.JPG -> file.format == CameraFileFormat.JPEG
+    }
+}
 
 @Composable
 internal fun AlbumSources(source: AlbumSource, onSource: (AlbumSource) -> Unit) {
     val selected = AlbumSource.entries.indexOf(source).coerceAtLeast(0)
-    MotionSegmentedControl(
+    NLinkSegmentBar(
         selectedIndex = selected,
-        labels = listOf("相机", "本机", "已标记"),
         onSelect = { index -> onSource(AlbumSource.entries[index]) },
-        modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+        items = persistentListOf("相机", "本机", "已标记"),
+        icons = persistentListOf("camera", "smartphone", "star"),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
     )
 }
 
@@ -50,6 +94,10 @@ internal fun AlbumToolbar(
     onDay: (Long?) -> Unit,
     bursts: Boolean,
     onBursts: (Boolean) -> Unit,
+    mediaScope: AlbumMediaScope,
+    onMediaScope: (AlbumMediaScope) -> Unit,
+    formatScope: AlbumFormatScope,
+    onFormatScope: (AlbumFormatScope) -> Unit,
     refresh: () -> Unit,
     openDevice: () -> Unit
 ) {
@@ -67,8 +115,33 @@ internal fun AlbumToolbar(
     var options by remember { mutableStateOf(false) }
     var dates by remember { mutableStateOf(false) }
     var clear by remember { mutableStateOf(false) }
+    var mediaMenuOpen by remember { mutableStateOf(false) }
+    var formatMenuOpen by remember { mutableStateOf(false) }
+    var downloadMenuOpen by remember { mutableStateOf(false) }
     val clearCount = remember(marked, saved) { marked.count { it.handle in saved } }
-    Column(Modifier.fillMaxWidth()) {
+
+    val mediaOptions = remember {
+        persistentListOf(
+            NLinkSheetOption(AlbumMediaScope.ALL.label, icon = "layers"),
+            NLinkSheetOption(AlbumMediaScope.PHOTOS.label, icon = "image"),
+            NLinkSheetOption(AlbumMediaScope.VIDEOS.label, icon = "video"),
+        )
+    }
+    val formatOptions = remember {
+        persistentListOf(
+            NLinkSheetOption(AlbumFormatScope.ALL.label, icon = "sparkles"),
+            NLinkSheetOption(AlbumFormatScope.RAW.label, icon = "aperture"),
+            NLinkSheetOption(AlbumFormatScope.JPG.label, icon = "file-image"),
+        )
+    }
+    val downloadOptions = remember {
+        persistentListOf(
+            NLinkSheetOption("全部状态", icon = "eye"),
+            NLinkSheetOption("只看未下载", icon = "eye-off"),
+        )
+    }
+
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (source == AlbumSource.LOCAL) AlbumPermissionRow(local)
         if (!online && source != AlbumSource.LOCAL && data.files.isNotEmpty()) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -76,9 +149,62 @@ internal fun AlbumToolbar(
                 TextButton(onClick = openDevice) { Text("连接相机") }
             }
         }
+        // 外露轻量化 Mochi 原生弹性下拉胶囊：媒体 × 格式正交组合，仅视频时平滑收纳格式组
+        if (!isMarked) {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                NLinkFilterPill(
+                    label = mediaScope.pillLabel,
+                    active = mediaScope != AlbumMediaScope.ALL,
+                    expanded = mediaMenuOpen,
+                    onExpandedChange = { mediaMenuOpen = it },
+                    options = mediaOptions,
+                    selectedIndex = mediaScope.ordinal,
+                    onSelect = { idx -> onMediaScope(AlbumMediaScope.entries[idx]) },
+                    leadingIcon = when (mediaScope) {
+                        AlbumMediaScope.PHOTOS -> "image"
+                        AlbumMediaScope.VIDEOS -> "video"
+                        AlbumMediaScope.ALL -> "layers"
+                    },
+                )
+                AnimatedVisibility(
+                    visible = mediaScope != AlbumMediaScope.VIDEOS,
+                    enter = fadeIn() + expandHorizontally(),
+                    exit = fadeOut() + shrinkHorizontally(),
+                ) {
+                    NLinkFilterPill(
+                        label = formatScope.pillLabel,
+                        active = formatScope != AlbumFormatScope.ALL,
+                        expanded = formatMenuOpen,
+                        onExpandedChange = { formatMenuOpen = it },
+                        options = formatOptions,
+                        selectedIndex = formatScope.ordinal,
+                        onSelect = { idx -> onFormatScope(AlbumFormatScope.entries[idx]) },
+                        leadingIcon = "aperture",
+                    )
+                }
+                if (camera) {
+                    NLinkFilterPill(
+                        label = if (hide) "仅未下载" else "下载状态",
+                        active = hide,
+                        expanded = downloadMenuOpen,
+                        onExpandedChange = { downloadMenuOpen = it },
+                        options = downloadOptions,
+                        selectedIndex = if (hide) 1 else 0,
+                        onSelect = { idx -> transfer.setOnlyNotDownloaded(idx == 1) },
+                        leadingIcon = if (hide) "eye-off" else "eye",
+                    )
+                }
+            }
+        }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             val labels = buildList {
-                if (!isMarked && filter != PhotoFilter.ALL) add(filter.label)
+                if (camera && (filter == PhotoFilter.PROTECTED || filter == PhotoFilter.PROTECTED_ONLY)) add(filter.label)
+                if (!isMarked && mediaScope != AlbumMediaScope.ALL) add(mediaScope.pillLabel)
+                if (!isMarked && mediaScope != AlbumMediaScope.VIDEOS && formatScope != AlbumFormatScope.ALL) add(formatScope.pillLabel)
                 if (camera && hide || isMarked && skip) add("未下载")
                 if (camera && bursts && sort.dimension == AlbumSortDimension.CAPTURE_TIME) add("连拍分组")
                 if (day != null) add(LocalDate.ofEpochDay(day).format(DateTimeFormatter.ofPattern("M 月 d 日")))
@@ -96,7 +222,7 @@ internal fun AlbumToolbar(
             }
             StudioIcon(Icons.Outlined.Refresh, "刷新相册", refresh, online || source == AlbumSource.LOCAL)
             StudioIcon(Icons.Outlined.CalendarMonth, "按拍摄日筛选", { dates = true }, data.days.isNotEmpty() || day != null)
-            StudioIcon(Icons.Outlined.Tune, "筛选与排序", { options = true })
+            StudioIcon(Icons.Outlined.Tune, "排序与更多", { options = true })
         }
     }
 
@@ -140,14 +266,67 @@ internal fun AlbumToolbar(
                     )
                 }
             } else {
-                PhotoFilter.entries.forEach { type ->
-                    val label = when (type) {
-                        PhotoFilter.PROTECTED -> if (camera && protected.shown) "${protected.label}（保护或评级）" else null
-                        PhotoFilter.PROTECTED_ONLY -> if (camera) protectedOnly.label else null
-                        else -> type.label
+                // 筛选与外露正交胶囊保持单一真源：快捷预设直接映射到 (mediaScope, formatScope)，相机保护态保留在 PhotoFilter
+                val isProtectFilter = filter == PhotoFilter.PROTECTED || filter == PhotoFilter.PROTECTED_ONLY
+                AlbumChoice(
+                    label = "全部文件",
+                    selected = !isProtectFilter && mediaScope == AlbumMediaScope.ALL && formatScope == AlbumFormatScope.ALL,
+                ) {
+                    transfer.setPhotoFilter(PhotoFilter.ALL)
+                    onMediaScope(AlbumMediaScope.ALL)
+                    onFormatScope(AlbumFormatScope.ALL)
+                    onDay(null)
+                }
+                AlbumChoice(
+                    label = "仅照片",
+                    selected = !isProtectFilter && mediaScope == AlbumMediaScope.PHOTOS && formatScope == AlbumFormatScope.ALL,
+                ) {
+                    transfer.setPhotoFilter(PhotoFilter.ALL)
+                    onMediaScope(AlbumMediaScope.PHOTOS)
+                    onFormatScope(AlbumFormatScope.ALL)
+                    onDay(null)
+                }
+                AlbumChoice(
+                    label = "仅 RAW",
+                    selected = !isProtectFilter && mediaScope == AlbumMediaScope.PHOTOS && formatScope == AlbumFormatScope.RAW,
+                ) {
+                    transfer.setPhotoFilter(PhotoFilter.ALL)
+                    onMediaScope(AlbumMediaScope.PHOTOS)
+                    onFormatScope(AlbumFormatScope.RAW)
+                    onDay(null)
+                }
+                AlbumChoice(
+                    label = "仅 JPG",
+                    selected = !isProtectFilter && mediaScope == AlbumMediaScope.PHOTOS && formatScope == AlbumFormatScope.JPG,
+                ) {
+                    transfer.setPhotoFilter(PhotoFilter.ALL)
+                    onMediaScope(AlbumMediaScope.PHOTOS)
+                    onFormatScope(AlbumFormatScope.JPG)
+                    onDay(null)
+                }
+                AlbumChoice(
+                    label = "仅视频",
+                    selected = !isProtectFilter && mediaScope == AlbumMediaScope.VIDEOS,
+                ) {
+                    transfer.setPhotoFilter(PhotoFilter.ALL)
+                    onMediaScope(AlbumMediaScope.VIDEOS)
+                    onDay(null)
+                }
+                if (camera && protected.shown) {
+                    AlbumChoice(
+                        label = "${protected.label}（保护或评级）",
+                        selected = filter == PhotoFilter.PROTECTED,
+                    ) {
+                        transfer.setPhotoFilter(if (filter == PhotoFilter.PROTECTED) PhotoFilter.ALL else PhotoFilter.PROTECTED)
+                        onDay(null)
                     }
-                    if (label != null) AlbumChoice(label, type == filter) {
-                        transfer.setPhotoFilter(type)
+                }
+                if (camera) {
+                    AlbumChoice(
+                        label = protectedOnly.label,
+                        selected = filter == PhotoFilter.PROTECTED_ONLY,
+                    ) {
+                        transfer.setPhotoFilter(if (filter == PhotoFilter.PROTECTED_ONLY) PhotoFilter.ALL else PhotoFilter.PROTECTED_ONLY)
                         onDay(null)
                     }
                 }
@@ -203,7 +382,7 @@ private fun AlbumSwitch(
     onChange: (Boolean) -> Unit
 ) {
     StudioRow(icon, title, detail, { onChange(!enabled) }) {
-        Switch(checked = enabled, onCheckedChange = null)
+        MochiSwitch(checked = enabled, onCheckedChange = onChange)
     }
 }
 
@@ -248,7 +427,16 @@ internal fun AlbumSelectionBar(
                         onMark, enabled
                     )
                 }
-                StudioIcon(Icons.Outlined.Share, "分享所选文件", onShare, enabled)
+                FilledTonalButton(
+                    onClick = onShare,
+                    enabled = enabled,
+                    modifier = Modifier.heightIn(min = 44.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                ) {
+                    Icon(Icons.Outlined.Palette, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("调色出片")
+                }
                 CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.error) {
                     StudioIcon(Icons.Outlined.DeleteOutline, "删除所选文件", onDelete, enabled && (online || local))
                 }

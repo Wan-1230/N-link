@@ -47,13 +47,23 @@ internal class ExportJobStore @Inject constructor(
         val directory: String,
         val items: List<ShareDraft.ShareItem>,
         val edits: PublishEdits,
-        val tasks: List<TaskRecord>
-    )
+        val tasks: List<TaskRecord>,
+        val itemEdits: List<PublishEdits> = emptyList(),
+    ) {
+        fun editsFor(index: Int): PublishEdits = itemEdits.getOrNull(index) ?: edits
+    }
 
     fun newId(): String = UUID.randomUUID().toString()
 
     @Synchronized
-    fun create(id: String, save: Boolean, directory: String, items: List<ShareDraft.ShareItem>, edits: PublishEdits) {
+    fun create(
+        id: String,
+        save: Boolean,
+        directory: String,
+        items: List<ShareDraft.ShareItem>,
+        edits: PublishEdits,
+        itemEdits: List<PublishEdits> = List(items.size) { edits },
+    ) {
         val jobs = readAll().filterNot { it.id == id } + Job(
             id = id,
             save = save,
@@ -62,7 +72,8 @@ internal class ExportJobStore @Inject constructor(
             edits = edits,
             tasks = items.mapIndexed { index, item ->
                 TaskRecord(index, item.fileName, ExportQueue.State.QUEUED, null)
-            }
+            },
+            itemEdits = itemEdits,
         )
         writeAll(jobs)
     }
@@ -115,17 +126,29 @@ internal class ExportJobStore @Inject constructor(
     private fun decodeJob(item: JSONObject): Job? = runCatching {
         val items = item.optJSONArray("items")?.let(::decodeItems).orEmpty()
         val tasks = item.optJSONArray("tasks")?.let(::decodeTasks).orEmpty()
+        val fallbackEdits = decodeEdits(item.optJSONObject("edits") ?: JSONObject())
+        val decodedItemEdits = item.optJSONArray("itemEdits")?.let { arr ->
+            buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i)
+                    add(if (obj != null) decodeEdits(obj) else fallbackEdits)
+                }
+            }
+        }.orEmpty()
+        val itemEdits = if (decodedItemEdits.size == items.size) decodedItemEdits
+            else List(items.size) { fallbackEdits }
         Job(
             id = item.optString("id").takeIf { it.isNotBlank() } ?: return null,
             save = item.optBoolean("save", true),
             directory = item.optString("directory"),
             items = items,
-            edits = decodeEdits(item.optJSONObject("edits") ?: JSONObject()),
+            edits = fallbackEdits,
             tasks = tasks.ifEmpty {
                 items.mapIndexed { index, source ->
                     TaskRecord(index, source.fileName, ExportQueue.State.QUEUED, null)
                 }
-            }
+            },
+            itemEdits = itemEdits,
         )
     }.getOrNull()
 
@@ -251,6 +274,9 @@ internal class ExportJobStore @Inject constructor(
         put("directory", job.directory)
         put("items", JSONArray().apply { job.items.forEach { put(encodeItem(it)) } })
         put("edits", encodeEdits(job.edits))
+        if (job.itemEdits.isNotEmpty()) {
+            put("itemEdits", JSONArray().apply { job.itemEdits.forEach { put(encodeEdits(it)) } })
+        }
         put("tasks", JSONArray().apply {
             job.tasks.forEach { task ->
                 put(JSONObject().apply {

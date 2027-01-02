@@ -1,56 +1,49 @@
 package com.nikonlink.app.studio
 
 import android.app.Activity
-import androidx.compose.animation.*
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.navigation.NavGraph.Companion.findStartDestination
-import androidx.navigation.NavHostController
-import androidx.navigation.compose.*
+import com.nikonlink.app.R
+import com.nikonlink.app.camera.gallery.TransferQueueSummary
 import com.nikonlink.app.camera.gallery.TransferViewModel
 import com.nikonlink.app.camera.liveview.LiveViewViewModel
 import com.nikonlink.app.camera.params.CameraParamsViewModel
 import com.nikonlink.app.camera.share.ShareDraft
 import com.nikonlink.app.capture.RemoteShootingViewModel
 import com.nikonlink.app.device.DashboardViewModel
-import com.nikonlink.app.R
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.merge
+import ui.feice.mochi.basic.MochiTabItem
+import ui.feice.mochi.icons.MochiIconStyle
+import ui.feice.mochi.icons.MochiLucideIcon
+import ui.feice.mochi.navigation.MochiTabScaffold
+import ui.feice.mochi.navigation.rememberMochiTabScaffoldState
 
 internal enum class Destination(
     val title: String,
@@ -58,31 +51,37 @@ internal enum class Destination(
     val lineIcon: Int? = null,
     val filledIcon: Int? = null,
 ) {
-    Device("设备", lineIcon = R.drawable.ic_nav_home, filledIcon = R.drawable.ic_nav_home_filled),
+    Device("信息", lineIcon = R.drawable.ic_nav_home, filledIcon = R.drawable.ic_nav_home_filled),
     Album("相册", lineIcon = R.drawable.ic_nav_album, filledIcon = R.drawable.ic_nav_album_filled),
     Shoot("拍摄", lineIcon = R.drawable.ic_nav_camera, filledIcon = R.drawable.ic_nav_camera_filled),
+    Color("调色", Icons.Outlined.Palette),
     Settings("设置", lineIcon = R.drawable.ic_nav_settings, filledIcon = R.drawable.ic_nav_settings_filled),
     Queue("传输队列", Icons.Outlined.FileDownload),
     Detail("相机详情", Icons.Outlined.Info),
     Publish("出片", Icons.Outlined.IosShare),
 }
 
-private val tabs = listOf(Destination.Device, Destination.Album, Destination.Shoot, Destination.Settings)
+/** 底部五项主导航：左「信息 · 相册」，正中「联机拍摄」，右「调色 · 设置」。 */
+private val primaryTabs = listOf(
+    Destination.Device,
+    Destination.Album,
+    Destination.Shoot,
+    Destination.Color,
+    Destination.Settings,
+)
 
-class PublishDraftModel : ViewModel() {
-    // Large camera lists stay in process. After process death the album is the recovery point.
-    var draft by mutableStateOf<ShareDraft?>(null)
+private enum class StudioOverlay {
+    QUEUE,
+    DETAIL,
 }
 
-private fun NavHostController.switchTab(tab: Destination) {
-    if (currentDestination?.route == tab.name) return
-    if (currentDestination?.route !in tabs.map { it.name }) popBackStack()
-    if (currentDestination?.route == tab.name) return
-    navigate(tab.name) {
-        popUpTo(graph.findStartDestination().id) { saveState = true }
-        launchSingleTop = true
-        restoreState = true
-    }
+class PublishDraftModel : ViewModel() {
+    /**
+     * 跨 Tab 持久化的当前调色/出片草稿：
+     * 允许在编辑中途自由切换到「信息 / 相册 / 拍摄 / 设置」，回来无缝继续编辑，
+     * 不再因路由离开而清空草稿。
+     */
+    var draft by mutableStateOf<ShareDraft?>(null)
 }
 
 @Composable
@@ -94,36 +93,131 @@ internal fun StudioApp(
     live: () -> LiveViewViewModel,
     routeEvents: Flow<Destination>,
 ) {
-    val controller = rememberNavController()
-    val entry by controller.currentBackStackEntryAsState()
-    val route = entry?.destination?.route ?: Destination.Device.name
     val owner = checkNotNull(LocalViewModelStoreOwner.current)
     val publish = viewModel<PublishDraftModel>()
+    val tabState = rememberMochiTabScaffoldState(initialIndex = 0)
+    var overlay by rememberSaveable { mutableStateOf<StudioOverlay?>(null) }
     var preview by rememberSaveable { mutableStateOf(false) }
     var monitor by rememberSaveable { mutableStateOf(false) }
-    val immersive = when (route) {
-        Destination.Shoot.name -> monitor
-        Destination.Album.name -> preview
+    var colorReturnTab by rememberSaveable { mutableStateOf<Int?>(null) }
+
+    val activeTab = primaryTabs.getOrElse(tabState.selectedIndex) { Destination.Device }
+    val immersive = when {
+        overlay != null -> false
+        activeTab == Destination.Shoot -> monitor
+        activeTab == Destination.Album -> preview
         else -> false
     }
-    val showTabs = !immersive && tabs.any { it.name == route }
-    val dark = isSystemInDarkTheme() || route == Destination.Shoot.name || immersive
-    val toDevice = { controller.switchTab(Destination.Device) }
-    val toQueue = { controller.navigate(Destination.Queue.name) { launchSingleTop = true } }
-    val onBack: () -> Unit = { controller.popBackStack() }
+    val forceDark = activeTab == Destination.Shoot || immersive
+
+    val switchTo: (Destination) -> Unit = { target ->
+        when (target) {
+            Destination.Queue -> overlay = StudioOverlay.QUEUE
+            Destination.Detail -> overlay = StudioOverlay.DETAIL
+            Destination.Publish -> {
+                overlay = null
+                tabState.select(primaryTabs.indexOf(Destination.Color))
+            }
+            else -> {
+                overlay = null
+                if (target != Destination.Color) colorReturnTab = null
+                val idx = primaryTabs.indexOf(target)
+                if (idx >= 0) tabState.select(idx)
+            }
+        }
+    }
+    val toDevice = { switchTo(Destination.Device) }
+    val toQueue = { overlay = StudioOverlay.QUEUE }
+    val closeOverlay: () -> Unit = { overlay = null }
+
+    // 同一组合实例跨 MochiTabScaffold <-> 全屏沉浸模式无缝迁移：
+    // 保留相册预览键/滚动位置/筛选态，以及拍摄页 LiveView 生命周期，避免全屏切换销毁重建。
+    val albumContent = remember(transfer, dashboard.settings) {
+        movableContentOf<Boolean> { isFullscreen ->
+            AlbumScreen(
+                transfer = transfer,
+                settings = dashboard.settings,
+                openDevice = toDevice,
+                openQueue = toQueue,
+                openShare = { draft ->
+                    publish.draft = draft
+                    preview = false
+                    colorReturnTab = primaryTabs.indexOf(Destination.Album)
+                    switchTo(Destination.Color)
+                },
+                fullscreen = isFullscreen,
+                setFullscreen = { preview = it },
+            )
+        }
+    }
+    val shootContent = remember(live, remote, params, dashboard) {
+        movableContentOf<Boolean> { isFullscreen ->
+            ShootScreen(
+                live = live(),
+                remote = remote(),
+                params = params,
+                dashboard = dashboard,
+                openDevice = toDevice,
+                fullscreen = isFullscreen,
+                setFullscreen = { monitor = it },
+            )
+        }
+    }
+
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(routeEvents) {
-        routeEvents.collect { controller.switchTab(it) }
+        routeEvents.collect { switchTo(it) }
     }
-    LaunchedEffect(route) {
-        if (route != Destination.Publish.name) publish.draft = null
+
+    val queue by transfer.queue.collectAsStateWithLifecycle()
+    val queueSummary = remember(queue) { TransferQueueSummary.of(queue) }
+    val albumBadge = when {
+        queueSummary.active > 0 -> "${queueSummary.active}"
+        queueSummary.failed > 0 -> "!"
+        else -> null
     }
-    StudioTheme(dark) {
+    val colorBadge = if (publish.draft != null) "●" else null
+
+    // Mochi 原生五栏液态玻璃底栏（支持随滚动自动缩进 + 平板自适应侧边栏）
+    val tabItems = remember(albumBadge, colorBadge) {
+        persistentListOf(
+            MochiTabItem(
+                label = "信息",
+                selectedIcon = { tint -> MochiLucideIcon("camera", style = MochiIconStyle.Filled, tint = tint) },
+                icon = { tint -> MochiLucideIcon("camera", tint = tint) },
+            ),
+            MochiTabItem(
+                label = "相册",
+                badge = albumBadge,
+                selectedIcon = { tint -> MochiLucideIcon("images", style = MochiIconStyle.Filled, tint = tint) },
+                icon = { tint -> MochiLucideIcon("images", tint = tint) },
+            ),
+            MochiTabItem(
+                label = "拍摄",
+                selectedIcon = { tint -> MochiLucideIcon("aperture", style = MochiIconStyle.Filled, tint = tint) },
+                icon = { tint -> MochiLucideIcon("aperture", tint = tint) },
+            ),
+            MochiTabItem(
+                label = "调色",
+                badge = colorBadge,
+                selectedIcon = { tint -> MochiLucideIcon("palette", style = MochiIconStyle.Filled, tint = tint) },
+                icon = { tint -> MochiLucideIcon("palette", tint = tint) },
+            ),
+            MochiTabItem(
+                label = "设置",
+                selectedIcon = { tint -> MochiLucideIcon("settings", style = MochiIconStyle.Filled, tint = tint) },
+                icon = { tint -> MochiLucideIcon("settings", tint = tint) },
+            ),
+        )
+    }
+
+    StudioTheme(dark = forceDark) {
+        val actualDark = forceDark || ui.feice.mochi.theme.MochiTheme.colorScheme.isDark
         val activity = LocalContext.current as Activity
-        DisposableEffect(immersive, dark) {
+        DisposableEffect(immersive, actualDark) {
             val bars = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
-            bars.isAppearanceLightStatusBars = !dark
-            bars.isAppearanceLightNavigationBars = !dark
+            bars.isAppearanceLightStatusBars = !actualDark
+            bars.isAppearanceLightNavigationBars = !actualDark
             if (immersive) {
                 bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 bars.hide(WindowInsetsCompat.Type.systemBars())
@@ -132,79 +226,98 @@ internal fun StudioApp(
             }
             onDispose { if (immersive) bars.show(WindowInsetsCompat.Type.systemBars()) }
         }
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-                val wide = maxWidth >= 680.dp && maxHeight >= 340.dp
-                val primary = tabs.firstOrNull { it.name == route }
-                Row(Modifier.fillMaxSize()) {
-                    if (wide && showTabs) {
-                        StudioNavigation(primary, true, controller::switchTab)
+
+        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+            CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
+                if (immersive) {
+                    when (activeTab) {
+                        Destination.Album -> albumContent(true)
+                        Destination.Shoot -> shootContent(true)
+                        else -> Unit
                     }
-                    Column(Modifier.weight(1f)) {
-                        Column(Modifier.weight(1f)) {
-                            Box(Modifier.weight(1f)) {
-                            NavHost(
-                                navController = controller,
-                                startDestination = Destination.Device.name,
-                                modifier = Modifier.fillMaxSize(),
-                                enterTransition = {
-                                    val index = tabs.indexOfFirst { it.name == targetState.destination.route }
-                                    val from = tabs.indexOfFirst { it.name == initialState.destination.route }
-                                    val shift = if (index < 0) 3 else if (index < from) -14 else 14
-                                    fadeIn(tween(220)) + slideInHorizontally(tween(300, easing = FastOutSlowInEasing)) { it / shift }
-                                },
-                                exitTransition = { fadeOut(tween(140)) },
-                                popEnterTransition = { fadeIn(tween(200)) + slideInHorizontally(tween(230)) { -it / 12 } },
-                                popExitTransition = { fadeOut(tween(150)) + slideOutHorizontally(tween(240)) { it / 4 } },
-                            ) {
-                                Destination.entries.forEach { destination ->
-                                    composable(destination.name) {
-                                        // The activity supplies Hilt's factory and owns hardware sessions across routes.
-                                        CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
-                                            when (destination) {
-                                                Destination.Device -> DeviceScreen(
-                                                    dashboard, transfer, params,
-                                                    openAlbum = { controller.switchTab(Destination.Album) },
-                                                    openShoot = { controller.switchTab(Destination.Shoot) },
-                                                    openQueue = toQueue,
-                                                    openDetail = { controller.navigate(Destination.Detail.name) { launchSingleTop = true } },
-                                                )
-                                                Destination.Album -> AlbumScreen(
-                                                    transfer, dashboard.settings, toDevice, toQueue,
-                                                    openShare = { draft ->
-                                                        publish.draft = draft
-                                                        controller.navigate(Destination.Publish.name) { launchSingleTop = true }
-                                                    },
-                                                    fullscreen = preview, setFullscreen = { preview = it },
-                                                )
-                                                Destination.Shoot -> ShootScreen(
-                                                    live(), remote(), params, dashboard, toDevice, monitor, { monitor = it },
-                                                )
-                                                Destination.Settings -> PreferencesScreen(dashboard)
-                                                Destination.Queue -> QueueScreen(transfer, onBack)
-                                                Destination.Detail -> CameraScreen(dashboard, transfer, params, onBack)
-                                                Destination.Publish -> {
-                                                    val draft = publish.draft
-                                                    if (draft != null) PublishScreen(draft, transfer, onBack)
-                                                    else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                                        StudioEmpty(Icons.Outlined.PhotoLibrary, "请重新选择照片", "应用重启后，需要从相册重新打开出片。", "回到相册", onBack)
-                                                    }
-                                                }
-                                            }
+                } else {
+                    MochiTabScaffold(
+                        items = tabItems,
+                        state = tabState,
+                        swipeBetweenTabs = false,
+                        collapseOnScroll = true,
+                        adaptiveNavigation = true,
+                    ) { index ->
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .background(MaterialTheme.colorScheme.background)
+                                .windowInsetsPadding(WindowInsets.statusBars),
+                        ) {
+                            when (primaryTabs.getOrElse(index) { Destination.Device }) {
+                                Destination.Device -> DeviceScreen(
+                                    dashboard, transfer, params,
+                                    openAlbum = { switchTo(Destination.Album) },
+                                    openShoot = { switchTo(Destination.Shoot) },
+                                    openQueue = toQueue,
+                                    openDetail = { overlay = StudioOverlay.DETAIL },
+                                )
+                                Destination.Album -> albumContent(false)
+                                Destination.Shoot -> shootContent(false)
+                                Destination.Color -> ColorStudioScreen(
+                                    draftModel = publish,
+                                    transfer = transfer,
+                                    settings = dashboard.settings,
+                                    openAlbum = { switchTo(Destination.Album) },
+                                    canReturnToOrigin = colorReturnTab != null,
+                                    onReturnToOrigin = {
+                                        val origin = colorReturnTab
+                                        colorReturnTab = null
+                                        if (origin != null && origin in primaryTabs.indices) {
+                                            tabState.select(origin)
+                                        } else {
+                                            switchTo(Destination.Album)
                                         }
-                                    }
-                                }
+                                    },
+                                )
+                                Destination.Settings -> PreferencesScreen(dashboard)
+                                else -> Unit
                             }
-                            }
-                            SnackbarHost(
-                                snackbar,
-                                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
-                            )
                         }
-                        if (!wide && showTabs) StudioNavigation(primary, false, controller::switchTab)
+                    }
+                }
+
+                // 传输队列 / 相机详情二级覆盖页（置于顶层并拦截底层点击与系统返回）
+                AnimatedContent(
+                    targetState = overlay,
+                    transitionSpec = { fadeIn() togetherWith fadeOut() },
+                    label = "StudioOverlay",
+                ) { activeOverlay ->
+                    if (activeOverlay != null) {
+                        val blockerInteraction = remember { MutableInteractionSource() }
+                        BackHandler(enabled = true) { closeOverlay() }
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .background(MaterialTheme.colorScheme.background)
+                                .clickable(
+                                    interactionSource = blockerInteraction,
+                                    indication = null,
+                                    onClick = {},
+                                )
+                                .windowInsetsPadding(WindowInsets.safeDrawing),
+                        ) {
+                            when (activeOverlay) {
+                                StudioOverlay.QUEUE -> QueueScreen(transfer, closeOverlay)
+                                StudioOverlay.DETAIL -> CameraScreen(dashboard, transfer, params, closeOverlay)
+                            }
+                        }
                     }
                 }
             }
+
+            SnackbarHost(
+                snackbar,
+                Modifier
+                    .align(androidx.compose.ui.Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 84.dp),
+            )
         }
         TransferMessages(transfer, snackbar)
     }
@@ -216,75 +329,5 @@ private fun TransferMessages(transfer: TransferViewModel, snackbar: SnackbarHost
         merge(transfer.message, transfer.managerMessage)
             .filter { it.isNotBlank() && it != "未连接" && !it.startsWith("本地共 ") }
             .collectLatest { snackbar.showSnackbar(it, duration = SnackbarDuration.Short) }
-    }
-}
-
-@Composable
-private fun StudioNavigation(current: Destination?, rail: Boolean, onSelect: (Destination) -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    val haptic = LocalHapticFeedback.current
-    val item: @Composable (Destination, Modifier) -> Unit = { tab, sizing ->
-        val active = tab == current
-        val tint by animateColorAsState(if (active) colors.primary else colors.onSurfaceVariant, tween(180), label = "Tab tint")
-        val lift by androidx.compose.animation.core.animateFloatAsState(
-            if (active) 1f else 0f, spring(dampingRatio = 0.74f, stiffness = 550f), label = "Tab lift",
-        )
-        Column(
-            sizing.heightIn(min = 68.dp).selectable(
-                selected = active, role = Role.Tab,
-                onClick = {
-                    if (!active) {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onSelect(tab)
-                    }
-                },
-            ).padding(vertical = 8.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Box(Modifier.width(52.dp).height(30.dp), contentAlignment = Alignment.Center) {
-                Box(
-                    Modifier.fillMaxSize().graphicsLayer {
-                        scaleX = 0.4f + lift * 0.6f
-                        alpha = lift.coerceIn(0f, 1f)
-                    }.clip(CircleShape).background(colors.primary.copy(alpha = 0.11f)),
-                )
-                if (tab.lineIcon != null && tab.filledIcon != null) {
-                    Icon(
-                        painterResource(if (active) tab.filledIcon else tab.lineIcon),
-                        tab.title,
-                        Modifier.size(23.dp).graphicsLayer { scaleX = 1f + lift * 0.06f; scaleY = scaleX },
-                        tint = tint,
-                    )
-                } else if (tab.icon != null) {
-                    Icon(tab.icon, tab.title, Modifier.size(23.dp), tint)
-                }
-            }
-            Text(
-                tab.title,
-                color = tint,
-                fontSize = 12.sp,
-                lineHeight = 18.sp,
-                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                maxLines = 1,
-                softWrap = false,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-            )
-        }
-    }
-    if (rail) {
-        Column(
-            Modifier.width(78.dp).fillMaxHeight().background(colors.surface).selectableGroup()
-                .verticalScroll(rememberScrollState()).padding(vertical = 16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            tabs.forEach { item(it, Modifier.fillMaxWidth()) }
-        }
-    } else {
-        HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.58f), thickness = 0.5.dp)
-        Row(Modifier.fillMaxWidth().background(colors.surface).selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
-            tabs.forEach { item(it, Modifier.weight(1f)) }
-        }
     }
 }

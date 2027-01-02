@@ -5,6 +5,10 @@ import android.content.Context
 import android.content.ContextWrapper
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -70,16 +74,30 @@ fun ShootScreen(
     val state by remote.shootingState.collectAsStateWithLifecycle()
     val message by remote.shootingMessage.collectAsStateWithLifecycle()
     var panel by rememberSaveable(link) { mutableStateOf<ShootPanel?>(null) }
-    val open: (ShootPanel) -> Unit = { panel = it }
+    var activeDial by rememberSaveable(link) { mutableStateOf<ShootPanel?>(null) }
+    val open: (ShootPanel) -> Unit = {
+        activeDial = null
+        panel = it
+    }
+    val openExposure: (ShootPanel) -> Unit = { target ->
+        if (target == ShootPanel.Aperture || target == ShootPanel.Shutter || target == ShootPanel.Iso) {
+            activeDial = if (activeDial == target) null else target
+        } else {
+            open(target)
+        }
+    }
     val device = {
         panel = null
+        activeDial = null
         setFullscreen(false)
         openDevice()
     }
-    BackHandler(enabled = fullscreen && panel == null) { setFullscreen(false) }
+    BackHandler(enabled = fullscreen && panel == null && activeDial == null) { setFullscreen(false) }
+    BackHandler(enabled = activeDial != null && panel == null) { activeDial = null }
     LaunchedEffect(link) {
         if (!link.ready) {
             panel = null
+            activeDial = null
             if (fullscreen) setFullscreen(false)
         }
     }
@@ -124,7 +142,23 @@ fun ShootScreen(
                         ShootControls(session, remote, state, canShoot, showParams, Modifier.fillMaxWidth())
                     }
                     val settings: @Composable () -> Unit = {
-                        ShootExposureStrip(params, open)
+                        AnimatedVisibility(
+                            visible = activeDial != null,
+                            enter = fadeIn() + expandVertically(),
+                            exit = fadeOut() + shrinkVertically(),
+                        ) {
+                            activeDial?.let { dialTarget ->
+                                ShootInlineDetentDial(
+                                    panel = dialTarget,
+                                    params = params,
+                                    session = session,
+                                    editable = idle,
+                                    onOpenFullSheet = { open(dialTarget) },
+                                    onClose = { activeDial = null },
+                                )
+                            }
+                        }
+                        ShootExposureStrip(params, activeDial, openExposure)
                         ShootModeBar(session, idle, open)
                     }
                     when {
@@ -137,12 +171,33 @@ fun ShootScreen(
                             ) { header() }
                             Column(
                                 Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(
-                                    Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(0.8f)))
+                                    Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(0.84f)))
                                 ).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
                                     .padding(bottom = 8.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
                                 CaptureProgress(session, remote, state)
+                                AnimatedVisibility(
+                                    visible = activeDial != null,
+                                    enter = fadeIn() + expandVertically(),
+                                    exit = fadeOut() + shrinkVertically(),
+                                ) {
+                                    activeDial?.let { dialTarget ->
+                                        Box(Modifier.widthIn(max = 520.dp)) {
+                                            ShootInlineDetentDial(
+                                                panel = dialTarget,
+                                                params = params,
+                                                session = session,
+                                                editable = idle,
+                                                onOpenFullSheet = { open(dialTarget) },
+                                                onClose = { activeDial = null },
+                                            )
+                                        }
+                                    }
+                                }
+                                Box(Modifier.widthIn(max = 520.dp)) {
+                                    ShootExposureStrip(params, activeDial, openExposure)
+                                }
                                 if (wide) {
                                     Row(
                                         Modifier.fillMaxWidth().padding(horizontal = 20.dp),
@@ -209,7 +264,8 @@ fun ShootScreen(
                                 else Box(Modifier.heightIn(max = settingsHeight)) {
                                     Column(Modifier.verticalScroll(rememberScrollState())) { settings() }
                                 }
-                                Box(Modifier.widthIn(max = 460.dp).padding(top = 4.dp, bottom = 14.dp)) {
+                                val tabPad = ui.feice.mochi.navigation.MochiTabScaffoldDefaults.contentBottomPadding()
+                                Box(Modifier.widthIn(max = 460.dp).padding(top = 4.dp, bottom = tabPad + 12.dp)) {
                                     controls()
                                 }
                             }
@@ -325,8 +381,11 @@ private fun ShootOffline(
         )
         Button(
             onClick = device, modifier = Modifier.padding(top = 12.dp).heightIn(min = 48.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = ShootBlue, contentColor = Color.White)
-        ) { Text("前往设备") }
+            colors = ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+            )
+        ) { Text("前往信息页连接") }
     }
 }
 

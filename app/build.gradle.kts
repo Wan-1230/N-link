@@ -17,14 +17,14 @@ val signingProps = Properties().apply {
 
 android {
     namespace = "com.nikonlink.app"
-    compileSdk = 35
+    compileSdk = 36
 
     /**
      * FR-62：无损 JPEG 裁剪走的 NDK 构建（libjpeg-turbo 3.2.2 源码已入 `src/main/cpp/`）。
      * 只编 arm64-v8a 与 x86_64：前者是目标机型，后者给模拟器验证；armeabi-v7a 可选（PRD §五 FR-62），
      * 为省构建时间未加。
      */
-    ndkVersion = "27.0.12077973"
+    ndkVersion = signingProps.getProperty("NDK_VERSION") ?: "27.0.12077973"
 
     defaultConfig {
         applicationId = "com.nikonlink.app"
@@ -90,13 +90,14 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+
+    // mochi-compose 低延迟触感音效直接映射 APK 内字节
+    androidResources {
+        noCompress += listOf("wav")
     }
 
     // Robolectric 需要读取 Android 资源；不开这一项，@Config(sdk=[35]) 的用例会在
@@ -121,10 +122,15 @@ android.applicationVariants.all {
 }
 
 dependencies {
-    implementation(platform("androidx.compose:compose-bom:2025.02.00"))
+    implementation(platform(libs.androidx.compose.bom))
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.compose.animation:animation")
+    implementation(libs.mochi.compose)
+    implementation(libs.mochi.icons)
+    implementation(libs.kotlinx.collections.immutable)
     implementation("androidx.activity:activity-compose:${libs.versions.activityKtx.get()}")
     implementation("androidx.navigation:navigation-compose:${libs.versions.navigation.get()}")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:${libs.versions.lifecycle.get()}")
@@ -151,6 +157,7 @@ dependencies {
 
     // Hilt DI
     implementation(libs.hilt.android)
+    ksp(libs.kotlin.metadata.jvm)
     ksp(libs.hilt.compiler)
     // @HiltWorker 的绑定由 androidx.hilt 的处理器生成；缺它时 HiltWorkerFactory 无法解析 Worker，
     // WorkManager 会回退反射构造并抛 NoSuchMethodException（2026-12-05 模拟器实测）。
@@ -179,6 +186,12 @@ dependencies {
     testImplementation(libs.coroutines.test)
     testImplementation(libs.mockk)
     testImplementation(libs.robolectric)
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
 }
 
 

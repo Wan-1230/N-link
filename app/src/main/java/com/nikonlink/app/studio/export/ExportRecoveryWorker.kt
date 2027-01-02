@@ -39,7 +39,8 @@ internal class ExportRecoveryWorker @AssistedInject constructor(
             }) {
                 val item = job.items.getOrNull(task.index) ?: continue
                 try {
-                    files.output(item, job.edits, save = true, directory = job.directory)
+                    val itemEdits = job.editsFor(task.index)
+                    files.output(item, itemEdits, save = job.save, directory = job.directory)
                     store.updateTask(id, task.index, ExportQueue.State.DONE)
                 } catch (e: CancellationException) {
                     throw e

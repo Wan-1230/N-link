@@ -774,18 +774,10 @@ class LiveViewManager @Inject constructor(
                         frameArrived = true
                         val latency = System.currentTimeMillis() - frameStart
                         _latency.value = latency
-                        observeFrameMetadata(imageData, frameStart)
-
-                        val frame = LiveViewFrame(
-                            data = imageData,
-                            timestamp = frameStart,
-                            latencyMs = latency
-                        )
-                        // 仅在帧尺寸未知时解析一次 JPEG 头，供触摸对焦按真实比例换算
-                        if (framePixelWidth == 0 || framePixelHeight == 0) {
+                        // 先探测首帧 JPEG 尺寸，确保首帧无前缀帧头解析即可按真实像素交叉校验
+                        val hadSize = framePixelWidth > 0 && framePixelHeight > 0
+                        if (!hadSize) {
                             updateFrameSize(imageData)
-                            // AP 会话第一帧把尺寸与字节数写进全链路日志：这是判断
-                            // 「卡在带宽还是卡在往返」唯一的硬数据（旧版只有 logcat）
                             if (apConnection.isConnected() && framePixelWidth > 0) {
                                 eventLogger.event(
                                     "lv_ap_frame",
@@ -796,6 +788,13 @@ class LiveViewManager @Inject constructor(
                                 )
                             }
                         }
+                        observeFrameMetadata(imageData, frameStart)
+
+                        val frame = LiveViewFrame(
+                            data = imageData,
+                            timestamp = frameStart,
+                            latencyMs = latency
+                        )
                         // 连续拉取下相机会重复回同一帧：尺寸与首尾字节都没变就跳过上屏，
                         // 省掉一次解码与一次全屏重绘（链路照常保持忙碌）
                         // 拍摄窗口内的近全黑帧不上屏：保留上一帧，避免快门瞬间整屏黑框
@@ -984,7 +983,25 @@ class LiveViewManager @Inject constructor(
         val inAfWatch = afWatchStartedMs > 0 && now < afWatchUntilMs
         val minInterval = if (inAfWatch) 0L else AF_HEADER_PARSE_IDLE_MS
         if (liveViewHeader != null && now - lastHeaderParseMs < minInterval) return
-        val info = LiveViewHeader.parse(data) ?: return
+        val prevW = framePixelWidth
+        val prevH = framePixelHeight
+        updateFrameSize(data)
+        val sizeChanged = prevW > 0 && prevH > 0 && (framePixelWidth != prevW || framePixelHeight != prevH)
+        if (sizeChanged) {
+            liveViewHeader = null
+            headerLogKey = ""
+        }
+        val info = LiveViewHeader.parse(data, framePixelWidth, framePixelHeight)
+        if (info == null) {
+            val prev = liveViewHeader
+            if (prev != null && framePixelWidth > 0 && framePixelHeight > 0 &&
+                (kotlin.math.abs(prev.jpegWidth - framePixelWidth) > 8 ||
+                    kotlin.math.abs(prev.jpegHeight - framePixelHeight) > 8)
+            ) {
+                liveViewHeader = null
+            }
+            return
+        }
         lastHeaderParseMs = now
         liveViewHeader = info
         val resolution = info.jpegWidth to info.jpegHeight
