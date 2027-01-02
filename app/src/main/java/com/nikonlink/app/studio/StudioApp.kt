@@ -3,9 +3,13 @@ package com.nikonlink.app.studio
 import android.app.Activity
 import androidx.compose.animation.*
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -21,6 +25,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -47,10 +53,14 @@ import com.nikonlink.app.camera.share.ShareDraft
 import com.nikonlink.app.capture.RemoteShootingViewModel
 import com.nikonlink.app.device.DashboardViewModel
 import com.nikonlink.app.R
+import com.nikonlink.app.ui.mochi.InstrumentAccentGold
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.merge
+import ui.feice.mochi.effect.elastic.mochiPressDeform
+import ui.feice.mochi.shape.MochiCapsule
+import ui.feice.mochi.theme.MochiTheme
 
 internal enum class Destination(
     val title: String,
@@ -58,19 +68,31 @@ internal enum class Destination(
     val lineIcon: Int? = null,
     val filledIcon: Int? = null,
 ) {
-    Device("设备", lineIcon = R.drawable.ic_nav_home, filledIcon = R.drawable.ic_nav_home_filled),
+    Device("信息", lineIcon = R.drawable.ic_nav_home, filledIcon = R.drawable.ic_nav_home_filled),
     Album("相册", lineIcon = R.drawable.ic_nav_album, filledIcon = R.drawable.ic_nav_album_filled),
     Shoot("拍摄", lineIcon = R.drawable.ic_nav_camera, filledIcon = R.drawable.ic_nav_camera_filled),
+    Color("调色", Icons.Outlined.Palette),
     Settings("设置", lineIcon = R.drawable.ic_nav_settings, filledIcon = R.drawable.ic_nav_settings_filled),
     Queue("传输队列", Icons.Outlined.FileDownload),
     Detail("相机详情", Icons.Outlined.Info),
     Publish("出片", Icons.Outlined.IosShare),
 }
 
-private val tabs = listOf(Destination.Device, Destination.Album, Destination.Shoot, Destination.Settings)
+/** 底部五项主导航：左「信息 · 相册」，正中「联机拍摄」，右「调色 · 设置」。 */
+private val tabs = listOf(
+    Destination.Device,
+    Destination.Album,
+    Destination.Shoot,
+    Destination.Color,
+    Destination.Settings,
+)
 
 class PublishDraftModel : ViewModel() {
-    // Large camera lists stay in process. After process death the album is the recovery point.
+    /**
+     * 跨 Tab 持久化的当前调色/出片草稿：
+     * 允许在编辑中途自由切换到「信息 / 相册 / 拍摄 / 设置」，回来无缝继续编辑，
+     * 不再因路由离开而清空草稿。
+     */
     var draft by mutableStateOf<ShareDraft?>(null)
 }
 
@@ -114,9 +136,6 @@ internal fun StudioApp(
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(routeEvents) {
         routeEvents.collect { controller.switchTab(it) }
-    }
-    LaunchedEffect(route) {
-        if (route != Destination.Publish.name) publish.draft = null
     }
     StudioTheme(dark) {
         val activity = LocalContext.current as Activity
@@ -173,23 +192,28 @@ internal fun StudioApp(
                                                     transfer, dashboard.settings, toDevice, toQueue,
                                                     openShare = { draft ->
                                                         publish.draft = draft
-                                                        controller.navigate(Destination.Publish.name) { launchSingleTop = true }
+                                                        controller.switchTab(Destination.Color)
                                                     },
                                                     fullscreen = preview, setFullscreen = { preview = it },
                                                 )
                                                 Destination.Shoot -> ShootScreen(
                                                     live(), remote(), params, dashboard, toDevice, monitor, { monitor = it },
                                                 )
+                                                Destination.Color -> ColorStudioScreen(
+                                                    draftModel = publish,
+                                                    transfer = transfer,
+                                                    settings = dashboard.settings,
+                                                    openAlbum = { controller.switchTab(Destination.Album) },
+                                                )
                                                 Destination.Settings -> PreferencesScreen(dashboard)
                                                 Destination.Queue -> QueueScreen(transfer, onBack)
                                                 Destination.Detail -> CameraScreen(dashboard, transfer, params, onBack)
-                                                Destination.Publish -> {
-                                                    val draft = publish.draft
-                                                    if (draft != null) PublishScreen(draft, transfer, onBack)
-                                                    else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                                        StudioEmpty(Icons.Outlined.PhotoLibrary, "请重新选择照片", "应用重启后，需要从相册重新打开出片。", "回到相册", onBack)
-                                                    }
-                                                }
+                                                Destination.Publish -> ColorStudioScreen(
+                                                    draftModel = publish,
+                                                    transfer = transfer,
+                                                    settings = dashboard.settings,
+                                                    openAlbum = { controller.switchTab(Destination.Album) },
+                                                )
                                             }
                                         }
                                     }
@@ -222,69 +246,171 @@ private fun TransferMessages(transfer: TransferViewModel, snackbar: SnackbarHost
 @Composable
 private fun StudioNavigation(current: Destination?, rail: Boolean, onSelect: (Destination) -> Unit) {
     val colors = MaterialTheme.colorScheme
+    val isDark = MochiTheme.colorScheme.isDark
     val haptic = LocalHapticFeedback.current
     val item: @Composable (Destination, Modifier) -> Unit = { tab, sizing ->
         val active = tab == current
-        val tint by animateColorAsState(if (active) colors.primary else colors.onSurfaceVariant, tween(180), label = "Tab tint")
-        val lift by androidx.compose.animation.core.animateFloatAsState(
-            if (active) 1f else 0f, spring(dampingRatio = 0.74f, stiffness = 550f), label = "Tab lift",
+        val isCenterShoot = tab == Destination.Shoot && !rail
+        val interaction = remember { MutableInteractionSource() }
+        val tint by animateColorAsState(
+            targetValue = when {
+                isCenterShoot && active -> Color(0xFF1A1404)
+                isCenterShoot -> if (isDark) InstrumentAccentGold else Color(0xFF17181C)
+                active -> if (isDark) InstrumentAccentGold else Color(0xFF14161A)
+                else -> colors.onSurfaceVariant
+            },
+            animationSpec = tween(180),
+            label = "Tab tint",
+        )
+        val lift by animateFloatAsState(
+            targetValue = if (active) 1f else 0f,
+            animationSpec = spring(dampingRatio = 0.74f, stiffness = Spring.StiffnessMedium),
+            label = "Tab lift",
         )
         Column(
-            sizing.heightIn(min = 68.dp).selectable(
-                selected = active, role = Role.Tab,
-                onClick = {
-                    if (!active) {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onSelect(tab)
-                    }
-                },
-            ).padding(vertical = 8.dp),
+            sizing
+                .heightIn(min = if (rail) 64.dp else 58.dp)
+                .clip(MochiCapsule)
+                .mochiPressDeform()
+                .selectable(
+                    selected = active,
+                    interactionSource = interaction,
+                    indication = null,
+                    role = Role.Tab,
+                    onClick = {
+                        if (!active) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelect(tab)
+                        }
+                    },
+                )
+                .padding(vertical = if (isCenterShoot) 4.dp else 6.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Box(Modifier.width(52.dp).height(30.dp), contentAlignment = Alignment.Center) {
-                Box(
-                    Modifier.fillMaxSize().graphicsLayer {
-                        scaleX = 0.4f + lift * 0.6f
-                        alpha = lift.coerceIn(0f, 1f)
-                    }.clip(CircleShape).background(colors.primary.copy(alpha = 0.11f)),
+            if (isCenterShoot) {
+                val centerBg by animateColorAsState(
+                    targetValue = when {
+                        active -> InstrumentAccentGold
+                        isDark -> Color(0xFF282D3A)
+                        else -> Color(0xFF17181C)
+                    },
+                    label = "centerShootBg",
                 )
-                if (tab.lineIcon != null && tab.filledIcon != null) {
-                    Icon(
-                        painterResource(if (active) tab.filledIcon else tab.lineIcon),
-                        tab.title,
-                        Modifier.size(23.dp).graphicsLayer { scaleX = 1f + lift * 0.06f; scaleY = scaleX },
-                        tint = tint,
-                    )
-                } else if (tab.icon != null) {
-                    Icon(tab.icon, tab.title, Modifier.size(23.dp), tint)
+                val centerIconTint = when {
+                    active -> Color(0xFF171308)
+                    else -> InstrumentAccentGold
                 }
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .graphicsLayer {
+                            val s = 1f + lift * 0.06f
+                            scaleX = s
+                            scaleY = s
+                        }
+                        .clip(CircleShape)
+                        .background(centerBg)
+                        .border(
+                            width = 1.5.dp,
+                            color = if (active) Color.White.copy(alpha = 0.45f)
+                            else InstrumentAccentGold.copy(alpha = 0.45f),
+                            shape = CircleShape,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (tab.lineIcon != null && tab.filledIcon != null) {
+                        Icon(
+                            painterResource(if (active) tab.filledIcon else tab.lineIcon),
+                            tab.title,
+                            Modifier.size(22.dp),
+                            tint = centerIconTint,
+                        )
+                    }
+                }
+            } else {
+                Box(Modifier.width(46.dp).height(28.dp), contentAlignment = Alignment.Center) {
+                    Box(
+                        Modifier.fillMaxSize().graphicsLayer {
+                            scaleX = 0.45f + lift * 0.55f
+                            alpha = lift.coerceIn(0f, 1f)
+                        }.clip(MochiCapsule).background(
+                            if (isDark) InstrumentAccentGold.copy(alpha = 0.16f)
+                            else Color(0xFF14161A).copy(alpha = 0.08f)
+                        ),
+                    )
+                    if (tab.lineIcon != null && tab.filledIcon != null) {
+                        Icon(
+                            painterResource(if (active) tab.filledIcon else tab.lineIcon),
+                            tab.title,
+                            Modifier.size(21.dp).graphicsLayer { scaleX = 1f + lift * 0.06f; scaleY = scaleX },
+                            tint = tint,
+                        )
+                    } else if (tab.icon != null) {
+                        Icon(
+                            tab.icon,
+                            tab.title,
+                            Modifier.size(21.dp).graphicsLayer { scaleX = 1f + lift * 0.06f; scaleY = scaleX },
+                            tint = tint,
+                        )
+                    }
+                }
+                Text(
+                    tab.title,
+                    color = tint,
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
+                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
             }
-            Text(
-                tab.title,
-                color = tint,
-                fontSize = 12.sp,
-                lineHeight = 18.sp,
-                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                maxLines = 1,
-                softWrap = false,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-            )
         }
     }
     if (rail) {
         Column(
-            Modifier.width(78.dp).fillMaxHeight().background(colors.surface).selectableGroup()
-                .verticalScroll(rememberScrollState()).padding(vertical = 16.dp),
+            Modifier
+                .width(78.dp)
+                .fillMaxHeight()
+                .background(colors.surface)
+                .selectableGroup()
+                .verticalScroll(rememberScrollState())
+                .padding(vertical = 16.dp, horizontal = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             tabs.forEach { item(it, Modifier.fillMaxWidth()) }
         }
     } else {
-        HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.58f), thickness = 0.5.dp)
-        Row(Modifier.fillMaxWidth().background(colors.surface).selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
-            tabs.forEach { item(it, Modifier.weight(1f)) }
+        val dockBg = if (isDark) Color(0xFF191D26) else Color.White
+        val dockBorder = if (isDark) Color.White.copy(alpha = 0.09f) else Color.Black.copy(alpha = 0.06f)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(colors.background)
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 520.dp)
+                    .shadow(
+                        elevation = if (isDark) 14.dp else 10.dp,
+                        shape = MochiCapsule,
+                        ambientColor = Color.Black.copy(alpha = if (isDark) 0.45f else 0.10f),
+                        spotColor = Color.Black.copy(alpha = if (isDark) 0.55f else 0.14f),
+                    )
+                    .clip(MochiCapsule)
+                    .background(dockBg)
+                    .border(0.75.dp, dockBorder, MochiCapsule)
+                    .selectableGroup()
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                tabs.forEach { item(it, Modifier.weight(1f)) }
+            }
         }
     }
 }

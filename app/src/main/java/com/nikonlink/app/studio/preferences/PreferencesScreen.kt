@@ -82,7 +82,7 @@ internal class PreferenceSnapshot(source: AppSettings) {
 }
 
 @Composable
-private fun rememberPreferenceSnapshot(source: AppSettings): PreferenceSnapshot {
+internal fun rememberPreferenceSnapshot(source: AppSettings): PreferenceSnapshot {
     val context = LocalContext.current.applicationContext
     var snapshot by remember(source) { mutableStateOf(PreferenceSnapshot(source)) }
     DisposableEffect(context, source) {

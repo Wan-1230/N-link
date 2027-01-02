@@ -1,6 +1,7 @@
 package com.nikonlink.app.studio
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
@@ -20,97 +21,94 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.font.Font
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.nikonlink.app.R
-import com.nikonlink.app.shared.common.AppSettings
+import com.nikonlink.app.ui.mochi.NLinkMochiTheme
+import ui.feice.mochi.effect.elastic.mochiPressDeform
+import ui.feice.mochi.shape.MochiRoundedRectangle
+import ui.feice.mochi.theme.MochiTheme
 
-internal val StudioGold = Color(0xFFFFC400)
+internal val StudioGold = Color(0xFFF4B400)
 internal val CameraBlack = Color(0xFF101114)
 
-private val NotoSansSC = FontFamily(Font(R.font.noto_sans_sc, FontWeight.Normal, FontStyle.Normal))
-
 private val CarbonDay = lightColorScheme(
-    primary = StudioGold,
-    onPrimary = Color.White,
+    primary = Color(0xFFD99400),
+    onPrimary = Color(0xFF171308),
     primaryContainer = Color(0xFFFFE9A6),
-    onPrimaryContainer = Color(0xFF5E4500),
-    secondary = Color(0xFF776000),
-    secondaryContainer = Color(0xFFFFE9A6),
-    onSecondaryContainer = Color(0xFF3D2F00),
-    tertiary = Color(0xFF3E6B53),
-    tertiaryContainer = Color(0xFFC7EBD2),
-    onTertiaryContainer = Color(0xFF0D3A20),
-    background = Color(0xFFF4F3EF),
-    onBackground = Color(0xFF11141A),
+    onPrimaryContainer = Color(0xFF4F3800),
+    secondary = Color(0xFF1B1D24),
+    secondaryContainer = Color(0xFFE7E9EF),
+    onSecondaryContainer = Color(0xFF1E222B),
+    tertiary = Color(0xFF0F766E),
+    tertiaryContainer = Color(0xFFCCFBF1),
+    onTertiaryContainer = Color(0xFF0D3A34),
+    background = Color(0xFFF3F4F6),
+    onBackground = Color(0xFF14161A),
     surface = Color.White,
     surfaceTint = StudioGold,
-    onSurface = Color(0xFF11141A),
+    onSurface = Color(0xFF14161A),
     surfaceContainerLowest = Color.White,
-    surfaceContainerLow = Color(0xFFFAF8F2),
-    surfaceContainer = Color(0xFFEDEAE1),
-    surfaceContainerHigh = Color(0xFFE5E1D7),
-    surfaceContainerHighest = Color(0xFFDCD7CA),
-    surfaceVariant = Color(0xFFEAE6DC),
-    onSurfaceVariant = Color(0xFF68645A),
-    outline = Color(0xFF8A8579),
-    outlineVariant = Color(0xFFD9D4C8),
-    inverseSurface = Color(0xFF1A1E26),
+    surfaceContainerLow = Color(0xFFF7F8FA),
+    surfaceContainer = Color(0xFFEAECF0),
+    surfaceContainerHigh = Color(0xFFE1E4EA),
+    surfaceContainerHighest = Color(0xFFD7DBE3),
+    surfaceVariant = Color(0xFFE7E9EF),
+    onSurfaceVariant = Color(0xFF5D6370),
+    outline = Color(0xFF8C92A0),
+    outlineVariant = Color(0xFFE2E5EB),
+    inverseSurface = Color(0xFF181B22),
     inverseOnSurface = Color.White,
     inversePrimary = Color(0xFFFFD85A),
-    error = Color(0xFFBC2F3D),
+    error = Color(0xFFDC2626),
 )
 
 private val CarbonNight = darkColorScheme(
     primary = StudioGold,
-    onPrimary = Color(0xFF3E2E00),
-    primaryContainer = Color(0xFF604900),
-    onPrimaryContainer = Color(0xFFFFE9A6),
-    secondary = Color(0xFFFFD966),
-    secondaryContainer = Color(0xFF3D3200),
-    onSecondaryContainer = Color(0xFFFFE9A6),
-    tertiary = Color(0xFF83D6A0),
-    tertiaryContainer = Color(0xFF16452A),
-    onTertiaryContainer = Color(0xFFC7EBD2),
-    background = Color(0xFF0D0F13),
-    onBackground = Color(0xFFF3F5FA),
-    surface = Color(0xFF191D24),
+    onPrimary = Color(0xFF1A1404),
+    primaryContainer = Color(0xFF4A3706),
+    onPrimaryContainer = Color(0xFFFFE7A3),
+    secondary = Color(0xFFE5C158),
+    secondaryContainer = Color(0xFF282315),
+    onSecondaryContainer = Color(0xFFF3E2B3),
+    tertiary = Color(0xFF34D399),
+    tertiaryContainer = Color(0xFF133A2E),
+    onTertiaryContainer = Color(0xFFC7F5E3),
+    background = Color(0xFF0F1115),
+    onBackground = Color(0xFFF4F5F7),
+    surface = Color(0xFF171A21),
     surfaceTint = StudioGold,
-    onSurface = Color(0xFFF3F5FA),
-    surfaceContainerLowest = Color(0xFF0B0D10),
-    surfaceContainerLow = Color(0xFF15181D),
-    surfaceContainer = Color(0xFF262722),
-    surfaceContainerHigh = Color(0xFF30312A),
-    surfaceContainerHighest = Color(0xFF3B3C32),
-    surfaceVariant = Color(0xFF292A24),
-    onSurfaceVariant = Color(0xFFBDB9A9),
-    outline = Color(0xFF98927D),
-    outlineVariant = Color(0xFF414137),
-    inverseSurface = Color(0xFFE2E7F0),
-    inverseOnSurface = Color(0xFF161B25),
+    onSurface = Color(0xFFF4F5F7),
+    surfaceContainerLowest = Color(0xFF0A0B0E),
+    surfaceContainerLow = Color(0xFF14171D),
+    surfaceContainer = Color(0xFF1D212A),
+    surfaceContainerHigh = Color(0xFF252A36),
+    surfaceContainerHighest = Color(0xFF2E3443),
+    surfaceVariant = Color(0xFF232732),
+    onSurfaceVariant = Color(0xFF9EA4B2),
+    outline = Color(0xFF7B8291),
+    outlineVariant = Color(0xFF2B303D),
+    inverseSurface = Color(0xFFE8ECF4),
+    inverseOnSurface = Color(0xFF14171F),
     inversePrimary = Color(0xFF715600),
+    error = Color(0xFFEF4444),
 )
-
 
 private val Type = Typography().let {
     it.copy(
-        headlineLarge = it.headlineLarge.copy(fontFamily = NotoSansSC, fontWeight = FontWeight.Bold, letterSpacing = (-0.8).sp),
-        headlineMedium = it.headlineMedium.copy(fontFamily = NotoSansSC, fontWeight = FontWeight.Bold, letterSpacing = (-0.6).sp),
-        headlineSmall = it.headlineSmall.copy(fontFamily = NotoSansSC, fontWeight = FontWeight.Bold),
-        titleLarge = it.titleLarge.copy(fontFamily = NotoSansSC, fontWeight = FontWeight.SemiBold, fontSize = 21.sp),
-        titleMedium = it.titleMedium.copy(fontFamily = NotoSansSC, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp),
-        titleSmall = it.titleSmall.copy(fontFamily = NotoSansSC, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp),
-        bodyLarge = it.bodyLarge.copy(fontFamily = NotoSansSC, letterSpacing = 0.sp),
-        bodyMedium = it.bodyMedium.copy(fontFamily = NotoSansSC, letterSpacing = 0.sp),
-        bodySmall = it.bodySmall.copy(fontFamily = NotoSansSC, letterSpacing = 0.sp, lineHeight = 18.sp),
-        labelLarge = it.labelLarge.copy(fontFamily = NotoSansSC, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp),
-        labelMedium = it.labelMedium.copy(fontFamily = NotoSansSC),
-        labelSmall = it.labelSmall.copy(fontFamily = NotoSansSC),
+        headlineLarge = it.headlineLarge.copy(fontWeight = FontWeight.Bold, letterSpacing = (-0.6).sp),
+        headlineMedium = it.headlineMedium.copy(fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp),
+        headlineSmall = it.headlineSmall.copy(fontWeight = FontWeight.Bold),
+        titleLarge = it.titleLarge.copy(fontWeight = FontWeight.Bold, fontSize = 20.sp),
+        titleMedium = it.titleMedium.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp),
+        titleSmall = it.titleSmall.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp),
+        bodyLarge = it.bodyLarge.copy(letterSpacing = 0.sp),
+        bodyMedium = it.bodyMedium.copy(letterSpacing = 0.sp),
+        bodySmall = it.bodySmall.copy(letterSpacing = 0.sp, lineHeight = 18.sp),
+        labelLarge = it.labelLarge.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp),
+        labelMedium = it.labelMedium.copy(fontWeight = FontWeight.Medium),
+        labelSmall = it.labelSmall.copy(fontWeight = FontWeight.Medium),
     )
 }
 
@@ -119,18 +117,20 @@ internal fun StudioTheme(
     dark: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit,
 ) {
-    MaterialTheme(
-        colorScheme = if (dark) CarbonNight else CarbonDay,
-        typography = Type,
-        shapes = Shapes(
-            extraSmall = RoundedCornerShape(6.dp),
-            small = RoundedCornerShape(10.dp),
-            medium = RoundedCornerShape(14.dp),
-            large = RoundedCornerShape(20.dp),
-            extraLarge = RoundedCornerShape(28.dp),
-        ),
-        content = content,
-    )
+    NLinkMochiTheme(forceDark = dark) {
+        MaterialTheme(
+            colorScheme = if (dark || MochiTheme.colorScheme.isDark) CarbonNight else CarbonDay,
+            typography = Type,
+            shapes = Shapes(
+                extraSmall = MochiRoundedRectangle(8.dp),
+                small = MochiRoundedRectangle(12.dp),
+                medium = MochiRoundedRectangle(16.dp),
+                large = MochiRoundedRectangle(22.dp),
+                extraLarge = MochiRoundedRectangle(28.dp),
+            ),
+            content = content,
+        )
+    }
 }
 
 @Composable
@@ -182,8 +182,17 @@ fun StudioIcon(icon: ImageVector, label: String, onClick: () -> Unit, enabled: B
 
 @Composable
 fun StudioGroup(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    val isDark = MochiTheme.colorScheme.isDark
+    val shape = MochiRoundedRectangle(22.dp)
     Column(
-        modifier.fillMaxWidth().clip(MaterialTheme.shapes.large).background(MaterialTheme.colorScheme.surface),
+        modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surface)
+            .then(
+                if (isDark) Modifier.border(0.75.dp, Color.White.copy(alpha = 0.06f), shape)
+                else Modifier
+            ),
         content = content,
     )
 }
@@ -198,8 +207,13 @@ fun StudioRow(
 ) {
     val colors = MaterialTheme.colorScheme
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 60.dp)
-            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 60.dp)
+            .then(
+                if (onClick != null) Modifier.mochiPressDeform().clickable(role = Role.Button, onClick = onClick)
+                else Modifier
+            )
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),

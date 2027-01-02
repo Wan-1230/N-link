@@ -16,6 +16,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.Redo
+import androidx.compose.material.icons.automirrored.outlined.Undo
+import androidx.compose.material.icons.outlined.DoneAll
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.SaveAlt
@@ -41,7 +45,15 @@ import com.nikonlink.app.camera.share.ShareDraft
 import com.nikonlink.app.camera.gallery.export.CuratedFilters
 
 @Composable
-fun PublishScreen(draft: ShareDraft, transfer: TransferViewModel, onBack: () -> Unit) {
+fun PublishScreen(
+    draft: ShareDraft,
+    transfer: TransferViewModel,
+    onBack: () -> Unit,
+    embeddedInColorTab: Boolean = false,
+    onOpenHistory: (() -> Unit)? = null,
+    historyCount: Int = 0,
+    onPickFromAlbum: (() -> Unit)? = null,
+) {
     val context = LocalContext.current
     // 导航条目默认工厂未必是 Hilt 工厂，使用宿主 Activity 自带的工厂。
     val activity = remember(context) {
@@ -53,27 +65,32 @@ fun PublishScreen(draft: ShareDraft, transfer: TransferViewModel, onBack: () -> 
     val connected by transfer.cameraReady.collectAsStateWithLifecycle()
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val resumed = lifecycle == Lifecycle.State.RESUMED
-    var index by rememberSaveable(draft) { mutableIntStateOf(0) }
     var refresh by remember { mutableIntStateOf(0) }
-    var tool by rememberSaveable(draft) { mutableStateOf<PublishTool?>(null) }
     var library by rememberSaveable(draft) { mutableStateOf(false) }
     var reset by rememberSaveable { mutableStateOf(false) }
     var confirmShare by rememberSaveable { mutableStateOf(false) }
 
-    DisposableEffect(vm, draft) {
+    val tool = state.activeTool
+
+    // 在「调色」独立工作台内，切去其他 Tab 不调用 vm.close()，保留编辑现场与双层历史
+    LaunchedEffect(vm, draft) {
         vm.open(draft)
-        onDispose { if (!activity.isChangingConfigurations) vm.close() }
+    }
+    DisposableEffect(vm, embeddedInColorTab) {
+        onDispose {
+            vm.rememberEdits()
+            if (!embeddedInColorTab && !activity.isChangingConfigurations) vm.close()
+        }
     }
     val back: () -> Unit = {
         if (tool != null) {
-            vm.rememberEdits()
-            tool = null
+            vm.setTool(null)
         } else {
             vm.rememberEdits()
             onBack()
         }
     }
-    BackHandler(enabled = progress == null && !library, onBack = back)
+    BackHandler(enabled = progress == null && !library && (!embeddedInColorTab || tool != null), onBack = back)
 
     if (draft.count == 0) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -88,7 +105,7 @@ fun PublishScreen(draft: ShareDraft, transfer: TransferViewModel, onBack: () -> 
     val edits = state.edits
     val photos = remember(draft) { draft.items.count { it.editable } }
     val originals = if (edits.original) draft.count else draft.count - photos
-    val current = index.coerceIn(draft.items.indices)
+    val current = state.currentIndex.coerceIn(draft.items.indices)
     val selected = draft.items[current]
     val lutFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.importLut(uri)
@@ -144,25 +161,53 @@ fun PublishScreen(draft: ShareDraft, transfer: TransferViewModel, onBack: () -> 
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).height(height)
                 .padding(horizontal = 20.dp).padding(bottom = 12.dp)
         ) {
-            Row(Modifier.fillMaxWidth().heightIn(min = 68.dp), verticalAlignment = Alignment.CenterVertically) {
-                StudioIcon(Icons.AutoMirrored.Outlined.ArrowBack, "返回", back)
-                Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
-                    Text("出片", style = MaterialTheme.typography.titleLarge)
+            Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (!embeddedInColorTab) {
+                    StudioIcon(Icons.AutoMirrored.Outlined.ArrowBack, "返回", back)
+                }
+                Column(Modifier.weight(1f).padding(end = 6.dp)) {
+                    Text(
+                        if (embeddedInColorTab) selected.fileName else "出片",
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                     val origin = if (draft.hasCameraItems) "相机" else "本地"
                     val filter = edits.options.filter?.let { " · ${it.name} ${edits.options.filterStrength}%" } ?: ""
-                    val subtitle = if (draft.count > 1 && !edits.original) "$origin · 调整应用于 $photos 张图片$filter"
-                        else "$origin · ${draft.count} 个文件$filter"
-                    Text(subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val stepTag = if (state.stepCount > 1) " · 历史 ${state.stepIndex}/${state.stepCount}" else ""
+                    val subtitle = if (draft.count > 1 && !edits.original) "$origin · ${current + 1}/${draft.count} 张独立编辑$filter$stepTag"
+                        else "$origin · ${draft.count} 个文件$filter$stepTag"
+                    Text(
+                        subtitle,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
-                if (!edits.original) StudioIcon(Icons.Outlined.RestartAlt, "重置全部调整", { reset = true }, !state.busy)
+                // 第一层单张照片编辑历史：撤销 / 重做
+                StudioIcon(Icons.AutoMirrored.Outlined.Undo, "撤销上一步", vm::undo, state.canUndo && !state.busy)
+                StudioIcon(Icons.AutoMirrored.Outlined.Redo, "重做下一步", vm::redo, state.canRedo && !state.busy)
+                if (draft.count > 1 && photos > 1 && !edits.original) {
+                    StudioIcon(Icons.Outlined.DoneAll, "同步当前参数到全部", vm::applyCurrentEditsToAll, !state.busy)
+                }
+                if (onOpenHistory != null) {
+                    StudioIcon(
+                        Icons.Outlined.History,
+                        if (historyCount > 0) "已编辑照片历史（$historyCount）" else "已编辑照片历史",
+                        onOpenHistory,
+                    )
+                }
+                if (onPickFromAlbum != null) {
+                    StudioIcon(Icons.Outlined.PhotoLibrary, "从相册选图", onPickFromAlbum)
+                }
+                if (!edits.original) StudioIcon(Icons.Outlined.RestartAlt, "重置当前照片调整", { reset = true }, !state.busy)
             }
             val preview: @Composable (Modifier) -> Unit = { modifier ->
                 PublishPreview(
                     draft, current, edits, vm, connected, tool == PublishTool.CROP, progress != null,
                     refresh, { next ->
-                        if (!draft.items[next].editable && tool != PublishTool.OUTPUT) tool = null
-                        index = next
+                        vm.selectPhoto(next)
                     }, requestAccess, { refresh++ }, modifier
                 )
             }
@@ -170,11 +215,10 @@ fun PublishScreen(draft: ShareDraft, transfer: TransferViewModel, onBack: () -> 
                 PublishTools(
                     draft, state, tool,
                     chooseTool = { next ->
-                        if (next == null) vm.rememberEdits()
                         if (next != null && next != PublishTool.OUTPUT && !selected.editable) {
-                            index = draft.items.indexOfFirst { it.editable }.coerceAtLeast(0)
+                            vm.selectPhoto(draft.items.indexOfFirst { it.editable }.coerceAtLeast(0))
                         }
-                        tool = next
+                        vm.setTool(next)
                     },
                     vm = vm,
                     selectedEditable = selected.editable,
@@ -217,7 +261,7 @@ fun PublishScreen(draft: ShareDraft, transfer: TransferViewModel, onBack: () -> 
             onDismissRequest = { reset = false }, title = { Text("重置全部调整？") },
             text = { Text("恢复标准画质，清除取景、调色、相框、品牌 Logo 和水印，并关闭位置保留。") },
             confirmButton = {
-                TextButton(onClick = { vm.edit(PublishEdits()); reset = false; tool = null }) { Text("重置") }
+                TextButton(onClick = { vm.edit(PublishEdits()); reset = false; vm.setTool(null) }) { Text("重置") }
             },
             dismissButton = { TextButton(onClick = { reset = false }) { Text("取消") } }
         )
@@ -231,7 +275,7 @@ fun PublishScreen(draft: ShareDraft, transfer: TransferViewModel, onBack: () -> 
             onDismissRequest = { confirmShare = false },
             title = { Text("确认分享内容") }, text = { Text(notice) },
             confirmButton = { TextButton(onClick = { confirmShare = false; vm.start(save = false) }) { Text("继续分享") } },
-            dismissButton = { TextButton(onClick = { confirmShare = false; tool = PublishTool.OUTPUT }) { Text("检查画质与位置") } }
+            dismissButton = { TextButton(onClick = { confirmShare = false; vm.setTool(PublishTool.OUTPUT) }) { Text("检查画质与位置") } }
         )
     }
     progress?.let { PublishProgressDialog(it, edits.keepGps, vm, requestAccess, share) }

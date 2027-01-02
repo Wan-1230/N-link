@@ -984,7 +984,7 @@ class LiveViewManager @Inject constructor(
         val inAfWatch = afWatchStartedMs > 0 && now < afWatchUntilMs
         val minInterval = if (inAfWatch) 0L else AF_HEADER_PARSE_IDLE_MS
         if (liveViewHeader != null && now - lastHeaderParseMs < minInterval) return
-        val info = LiveViewHeader.parse(data) ?: return
+        val info = LiveViewHeader.parse(data, framePixelWidth, framePixelHeight) ?: return
         lastHeaderParseMs = now
         liveViewHeader = info
         val resolution = info.jpegWidth to info.jpegHeight

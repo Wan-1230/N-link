@@ -1,5 +1,7 @@
 package com.nikonlink.app.studio
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -27,7 +29,12 @@ import com.nikonlink.app.camera.params.CameraParamsViewModel
 import com.nikonlink.app.camera.params.IsoCatalog
 import com.nikonlink.app.camera.params.ParamApplyResult
 import com.nikonlink.app.camera.params.resolvePickerIndex
+import com.nikonlink.app.ui.mochi.InstrumentAccentGold
+import com.nikonlink.app.ui.mochi.InstrumentSurfaceElevated
+import com.nikonlink.app.ui.mochi.NLinkHorizontalDetentDial
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CancellationException
+import ui.feice.mochi.shape.MochiRoundedRectangle
 import kotlin.math.roundToInt
 
 internal val shootFocusModes = listOf(
@@ -39,37 +46,169 @@ internal val shootMeters = listOf(3 to "矩阵测光", 2 to "中央重点", 4 to
 internal fun String.shootChinese() = replace("Auto", "自动").replace("Lo", "低感光度")
 
 @Composable
-internal fun ShootExposureStrip(params: CameraParamsViewModel, open: (ShootPanel) -> Unit) {
+internal fun ShootExposureStrip(
+    params: CameraParamsViewModel,
+    activeDial: ShootPanel? = null,
+    open: (ShootPanel) -> Unit,
+) {
     val program by params.exposureProgram.collectAsStateWithLifecycle()
     val aperture by params.aperture.collectAsStateWithLifecycle()
     val shutter by params.shutterSpeed.collectAsStateWithLifecycle()
     val iso by params.iso.collectAsStateWithLifecycle()
     val locked by params.paramsLocked.collectAsStateWithLifecycle()
     Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly
     ) {
         ExposureShortcut(
             ShootPanel.Program, if (locked) "已锁" else "模式",
-            program.currentValue.substringBefore(" ").shootChinese(), open
+            program.currentValue.substringBefore(" ").shootChinese(),
+            selected = activeDial == ShootPanel.Program,
+            open = open,
         )
-        ExposureShortcut(ShootPanel.Aperture, "光圈", aperture.currentValue, open)
-        ExposureShortcut(ShootPanel.Shutter, "快门", shutter.currentValue, open)
-        ExposureShortcut(ShootPanel.Iso, "感光度", iso.currentValue.removePrefix("ISO ").shootChinese(), open)
+        ExposureShortcut(
+            ShootPanel.Aperture, "光圈", aperture.currentValue,
+            selected = activeDial == ShootPanel.Aperture,
+            open = open,
+        )
+        ExposureShortcut(
+            ShootPanel.Shutter, "快门", shutter.currentValue,
+            selected = activeDial == ShootPanel.Shutter,
+            open = open,
+        )
+        ExposureShortcut(
+            ShootPanel.Iso, "ISO", iso.currentValue.removePrefix("ISO ").shootChinese(),
+            selected = activeDial == ShootPanel.Iso,
+            open = open,
+        )
     }
 }
 
 @Composable
-private fun ExposureShortcut(panel: ShootPanel, label: String, value: String, open: (ShootPanel) -> Unit) {
+private fun ExposureShortcut(
+    panel: ShootPanel,
+    label: String,
+    value: String,
+    selected: Boolean,
+    open: (ShootPanel) -> Unit,
+) {
+    val shape = MochiRoundedRectangle(14.dp)
     Column(
-        Modifier.widthIn(min = 68.dp).heightIn(min = 58.dp).clip(RoundedCornerShape(14.dp))
-            .clickable { open(panel) }.padding(horizontal = 9.dp, vertical = 6.dp),
+        Modifier
+            .widthIn(min = 72.dp)
+            .heightIn(min = 54.dp)
+            .clip(shape)
+            .background(if (selected) InstrumentAccentGold.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.05f))
+            .then(
+                if (selected) Modifier.border(1.dp, InstrumentAccentGold.copy(alpha = 0.65f), shape)
+                else Modifier
+            )
+            .clickable { open(panel) }
+            .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = Color(0xFFA0A6B2))
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (selected) InstrumentAccentGold else Color(0xFFA0A6B2),
+        )
         Text(
             value, style = MaterialTheme.typography.titleSmall, fontFamily = FontFamily.Monospace,
-            fontWeight = FontWeight.SemiBold, color = Color.White
+            fontWeight = FontWeight.SemiBold, color = if (selected) InstrumentAccentGold else Color.White
+        )
+    }
+}
+
+/**
+ * 拍摄页与全屏监看页共用的内联横向磁吸棘轮拨盘：
+ * 点选光圈 / 快门 / ISO 直接在曝光舱上方展开（不弹整屏面板、不遮挡取景画面），
+ * 支持手指横向磁吸滑动 + ± 单档微调 + 右侧一键切进手输/B 门完整面板。
+ */
+@Composable
+internal fun ShootInlineDetentDial(
+    panel: ShootPanel,
+    params: CameraParamsViewModel,
+    session: ShootSession,
+    editable: Boolean,
+    onOpenFullSheet: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val locked by params.paramsLocked.collectAsStateWithLifecycle()
+    val canWrite = editable && !locked
+    val flow = when (panel) {
+        ShootPanel.Aperture -> params.aperture
+        ShootPanel.Shutter -> params.shutterSpeed
+        else -> params.iso
+    }
+    val actual by flow.collectAsStateWithLifecycle()
+    val apertureOptions by params.apertureOptions.collectAsStateWithLifecycle()
+    if (panel == ShootPanel.Aperture) {
+        LaunchedEffect(params) {
+            runCatching { params.refreshApertureOptions() }
+        }
+    }
+    val values = remember(panel, apertureOptions) {
+        when (panel) {
+            ShootPanel.Aperture -> apertureOptions
+            ShootPanel.Shutter -> params.commonShutterSpeeds
+            else -> listOf(IsoCatalog.AUTO_ISO_RAW) + params.commonIsoValues
+        }
+    }
+    if (values.isEmpty()) return
+
+    val labels = remember(panel, values) {
+        values.map { raw ->
+            when (panel) {
+                ShootPanel.Aperture -> params.formatAperture(raw)
+                ShootPanel.Shutter -> params.formatShutter(raw)
+                else -> if (raw == IsoCatalog.AUTO_ISO_RAW) "自动" else "$raw"
+            }
+        }.toImmutableList()
+    }
+    val selectedIndex = remember(panel, values, actual.rawValue) {
+        if (panel == ShootPanel.Iso && actual.rawValue != IsoCatalog.AUTO_ISO_RAW) {
+            (resolvePickerIndex(params.commonIsoValues, actual.rawValue) + 1).coerceIn(values.indices)
+        } else {
+            resolvePickerIndex(values, actual.rawValue).coerceIn(values.indices)
+        }
+    }
+    val subtitle = when {
+        locked -> "参数已锁定"
+        !editable -> "拍摄中暂不可调"
+        panel == ShootPanel.Aperture && !params.apertureRangeFromLens -> "通用档位"
+        else -> null
+    }
+    val shape = MochiRoundedRectangle(18.dp)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .clip(shape)
+            .background(InstrumentSurfaceElevated.copy(alpha = 0.94f))
+            .border(0.75.dp, Color.White.copy(alpha = 0.10f), shape)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        NLinkHorizontalDetentDial(
+            title = panel.title,
+            items = labels,
+            selectedIndex = selectedIndex,
+            onSelect = { idx ->
+                if (!canWrite) return@NLinkHorizontalDetentDial
+                val raw = values.getOrNull(idx) ?: return@NLinkHorizontalDetentDial
+                if (actual.rawValue == raw) return@NLinkHorizontalDetentDial
+                session.changeParameters { manager ->
+                    val sent = when (panel) {
+                        ShootPanel.Aperture -> manager.setAperture(raw)
+                        ShootPanel.Shutter -> manager.setShutterSpeed(raw)
+                        else -> manager.setIso(raw)
+                    }
+                    confirmParameter(sent, flow.value, raw)
+                }
+            },
+            onClose = onClose,
+            subtitle = subtitle,
+            trailingActionLabel = if (panel == ShootPanel.Shutter) "手输/B门" else "手输",
+            onTrailingAction = onOpenFullSheet,
         )
     }
 }

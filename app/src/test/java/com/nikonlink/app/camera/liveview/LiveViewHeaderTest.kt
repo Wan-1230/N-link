@@ -248,4 +248,50 @@ class LiveViewHeaderTest {
         assertEquals(0, info.afAreaCount)
         assertNull(info.activeAfArea())
     }
+
+    @Test
+    fun `parses raw Nikon 0x9203 384-byte display header without version prefix (B1 jpeg-first)`() {
+        val raw = ByteArray(384 + 64)
+        val buf = ByteBuffer.wrap(raw).order(ByteOrder.BIG_ENDIAN)
+        buf.putShort(0, 640)
+        buf.putShort(2, 424)
+        buf.putShort(4, 6048)
+        buf.putShort(6, 4024)
+        buf.putShort(8, 6048)
+        buf.putShort(10, 4024)
+        buf.putShort(12, 3024)
+        buf.putShort(14, 2012)
+        raw[384] = 0xFF.toByte()
+        raw[385] = 0xD8.toByte()
+        raw[386] = 0xFF.toByte()
+
+        val info = LiveViewHeader.parse(raw, actualJpegWidth = 640, actualJpegHeight = 424)
+        assertNotNull(info)
+        assertEquals(6048, info!!.wholeWidth)
+        assertEquals(4024, info.wholeHeight)
+        assertEquals(6047 to 2012, info.afCoordFromNormalized(1.0f, 0.5f))
+    }
+
+    @Test
+    fun `parses raw Nikon 0x9203 512-byte display header with whole-first layout (B2)`() {
+        val raw = ByteArray(512 + 64)
+        val buf = ByteBuffer.wrap(raw).order(ByteOrder.BIG_ENDIAN)
+        buf.putShort(0, 8256)
+        buf.putShort(2, 5504)
+        buf.putShort(4, 8256)
+        buf.putShort(6, 5504)
+        buf.putShort(8, 4128)
+        buf.putShort(10, 2752)
+        buf.putShort(12, 1024)
+        buf.putShort(14, 680)
+        raw[512] = 0xFF.toByte()
+        raw[513] = 0xD8.toByte()
+        raw[514] = 0xFF.toByte()
+
+        val info = LiveViewHeader.parse(raw, actualJpegWidth = 1024, actualJpegHeight = 680)
+        assertNotNull(info)
+        assertEquals(8256, info!!.wholeWidth)
+        assertEquals(5504, info.wholeHeight)
+        assertEquals(8255 to 2752, info.afCoordFromNormalized(1.0f, 0.5f))
+    }
 }

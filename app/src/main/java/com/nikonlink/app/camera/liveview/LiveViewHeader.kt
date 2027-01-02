@@ -230,8 +230,17 @@ object LiveViewHeader {
     private const val ROTATION_OFFSET_V1 = 403
     private const val ROTATION_OFFSET_V2 = 839
 
-    fun parse(data: ByteArray): Info? {
+    fun parse(
+        data: ByteArray,
+        actualJpegWidth: Int = 0,
+        actualJpegHeight: Int = 0,
+    ): Info? {
         if (data.size < AF_AREA_OFFSET + 8) return null
+        return parseVersioned(data) ?: parseRawDisplayHeader(data, actualJpegWidth, actualJpegHeight)
+    }
+
+    /** 版本化帧头（前 8 字节含 major=1/2、minor，offset 16 起为 whole/display/jpeg 几何与 AF 槽）。 */
+    private fun parseVersioned(data: ByteArray): Info? {
         return runCatching {
             val buf = ByteBuffer.wrap(data).order(ByteOrder.BIG_ENDIAN)
             val major = u16(buf, 0)
@@ -322,6 +331,91 @@ object LiveViewHeader {
                 trackingState = tracking,
                 afAreas = areas
             )
+        }.getOrNull()
+    }
+
+    /**
+     * 兼容尼康原生 0x9203 GetLiveViewImage 无 8 字节版本前缀的显示信息头（384 / 512 / 1024 字节直连 JPEG）：
+     * 尼康 Z5 II / Z6 / Z7 / Z8 / Z9 / Zf 等机身在 0x9203 数据相开头直接放 Big-Endian u16 尺寸表，
+     * 通过实际 JPEG 宽高与宽高比交叉校验 B1 / B2 / B3 三种原生字段排布，防止触摸对焦退回 4000 标称半屏。
+     */
+    private fun parseRawDisplayHeader(
+        data: ByteArray,
+        actualJpegWidth: Int,
+        actualJpegHeight: Int,
+    ): Info? {
+        val jpegStart = LvFrame.findJpegStart(data)
+        if (jpegStart !in 32..2048 || data.size < jpegStart) return null
+        return runCatching {
+            val buf = ByteBuffer.wrap(data).order(ByteOrder.BIG_ENDIAN)
+
+            fun tryCandidate(
+                jpegOff: Int,
+                wholeOff: Int,
+                dispOff: Int,
+                centerOff: Int,
+                variantCode: Int,
+            ): Info? {
+                val maxNeeded = maxOf(jpegOff, wholeOff, dispOff, centerOff) + 4
+                if (maxNeeded > jpegStart) return null
+                val jw = u16(buf, jpegOff)
+                val jh = u16(buf, jpegOff + 2)
+                val ww = u16(buf, wholeOff)
+                val wh = u16(buf, wholeOff + 2)
+                val dw = u16(buf, dispOff)
+                val dh = u16(buf, dispOff + 2)
+                val dcx = u16(buf, centerOff)
+                val dcy = u16(buf, centerOff + 2)
+
+                if (jw !in 160..4096 || jh !in 120..4096) return null
+                if (ww !in 1000..20000 || wh !in 600..20000) return null
+                if (ww < jw || wh < jh) return null
+
+                if (actualJpegWidth > 0 && actualJpegHeight > 0) {
+                    val directMatch = kotlin.math.abs(jw - actualJpegWidth) <= 8 &&
+                        kotlin.math.abs(jh - actualJpegHeight) <= 8
+                    val swappedMatch = kotlin.math.abs(jw - actualJpegHeight) <= 8 &&
+                        kotlin.math.abs(jh - actualJpegWidth) <= 8
+                    if (!directMatch && !swappedMatch) return null
+                }
+
+                val jpegAspect = jw.toFloat() / jh.toFloat()
+                val wholeAspect = ww.toFloat() / wh.toFloat()
+                val ratioDiff = kotlin.math.abs(wholeAspect - jpegAspect) / maxOf(jpegAspect, 0.01f)
+                val swappedRatioDiff = kotlin.math.abs(wholeAspect - (1f / jpegAspect)) / maxOf(1f / jpegAspect, 0.01f)
+                if (ratioDiff > 0.18f && swappedRatioDiff > 0.18f) return null
+
+                val validDisp = dw in 1..ww && dh in 1..wh &&
+                    dcx in (dw / 2)..(ww - dw / 2 + 1) &&
+                    dcy in (dh / 2)..(wh - dh / 2 + 1)
+
+                return Info(
+                    majorVersion = 0,
+                    minorVersion = variantCode,
+                    headerBytes = jpegStart,
+                    jpegWidth = jw,
+                    jpegHeight = jh,
+                    wholeWidth = ww,
+                    wholeHeight = wh,
+                    displayWidth = if (validDisp) dw else ww,
+                    displayHeight = if (validDisp) dh else wh,
+                    displayCenterX = if (validDisp) dcx else ww / 2,
+                    displayCenterY = if (validDisp) dcy else wh / 2,
+                    rotation = 0,
+                    focusAbilityState = 0,
+                    focusDrive = 0,
+                    focusState = 0,
+                    afMode = 0,
+                    afAreaCount = 0,
+                    selectedAfIndex = 0,
+                    trackingState = 0,
+                    afAreas = emptyList(),
+                )
+            }
+
+            tryCandidate(jpegOff = 0, wholeOff = 4, dispOff = 8, centerOff = 12, variantCode = 1)
+                ?: tryCandidate(jpegOff = 12, wholeOff = 0, dispOff = 4, centerOff = 8, variantCode = 2)
+                ?: tryCandidate(jpegOff = 20, wholeOff = 8, dispOff = 12, centerOff = 16, variantCode = 3)
         }.getOrNull()
     }
 

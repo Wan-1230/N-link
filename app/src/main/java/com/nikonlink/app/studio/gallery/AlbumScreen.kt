@@ -60,6 +60,8 @@ fun AlbumScreen(
     val loading = fetching || local.loading
     var day by rememberSaveable(source) { mutableStateOf<Long?>(null) }
     var bursts by rememberSaveable { mutableStateOf(false) }
+    var mediaScope by rememberSaveable { mutableStateOf(AlbumMediaScope.ALL) }
+    var formatScope by rememberSaveable { mutableStateOf(AlbumFormatScope.ALL) }
     var selecting by rememberSaveable(source) { mutableStateOf(selection.isNotEmpty()) }
     var previewKey by rememberSaveable(source) { mutableStateOf<String?>(null) }
     var pendingDelete by remember(source) { mutableStateOf<List<CameraFile>?>(null) }
@@ -82,10 +84,10 @@ fun AlbumScreen(
     }
     val hidden = if (isMarked && skip || source == AlbumSource.CAMERA && hide) hiddenKeys else emptySet()
 
-    LaunchedEffect(source, visible, raw, if (isMarked) records else null, local.files, online, hidden, filter, sort, day, bursts) {
+    LaunchedEffect(source, visible, raw, if (isMarked) records else null, local.files, online, hidden, filter, mediaScope, formatScope, sort, day, bursts) {
         val files = local.files
         data = withContext(Dispatchers.Default) {
-            val filtered = when {
+            val baseFiltered = when {
                 isLocal -> sortCameraFiles(files.filter(filter::matches), sort)
                 isMarked && !online && raw.isEmpty() -> records.asSequence().map { it.albumFile() }
                     .distinctBy { it.handle }.filterNot { it.transferKey in hidden }.toList()
@@ -98,6 +100,9 @@ fun AlbumScreen(
                     visible.filter { it.handle in cameraHandles && it.transferKey !in hidden }
                 }
             }
+            // 正交媒体 × 格式筛选：支持「全部（照片+视频）且 照片仅 RAW」等组合，不互相强制覆盖
+            val filtered = if (isMarked) baseFiltered
+                else baseFiltered.filter { matchesOrthogonalAlbumFilter(it, mediaScope, formatScope) }
             AlbumGridData(filtered, source, sort, day, bursts)
         }
         prepared = true
@@ -111,7 +116,7 @@ fun AlbumScreen(
         val removed = selection - chosen.map { it.handle }.toSet()
         transfer.setSelectionRange(removed.toList(), false)
     }
-    LaunchedEffect(source, sort, filter, day, skip, hide, bursts) {
+    LaunchedEffect(source, sort, filter, mediaScope, formatScope, day, skip, hide, bursts) {
         if (prepared && !fullscreen) grid.scrollToItem(0)
     }
     LaunchedEffect(source, online) {
@@ -227,17 +232,23 @@ fun AlbumScreen(
                                 AlbumToolbar(
                                     transfer, media, local, source, online, data, day,
                                     onDay = { day = it }, bursts = bursts, onBursts = { bursts = it },
+                                    mediaScope = mediaScope, onMediaScope = { mediaScope = it },
+                                    formatScope = formatScope, onFormatScope = { formatScope = it },
                                     refresh = { if (!loading) refresh() }, openDevice = openDevice
                                 )
                             },
                             empty = {
                                 AlbumEmpty(
                                     source, loading || !prepared, online,
-                                    day != null || !isMarked && filter != PhotoFilter.ALL ||
+                                    day != null ||
+                                        !isMarked && (filter != PhotoFilter.ALL || mediaScope != AlbumMediaScope.ALL ||
+                                            (mediaScope != AlbumMediaScope.VIDEOS && formatScope != AlbumFormatScope.ALL)) ||
                                         source == AlbumSource.CAMERA && hide || isMarked && records.isNotEmpty() && skip,
                                     refresh = ::refresh, openDevice = openDevice,
                                     reset = {
                                         day = null
+                                        mediaScope = AlbumMediaScope.ALL
+                                        formatScope = AlbumFormatScope.ALL
                                         if (isMarked) transfer.setSkipDownloadedInMarks(false)
                                         else {
                                             transfer.setPhotoFilter(PhotoFilter.ALL)

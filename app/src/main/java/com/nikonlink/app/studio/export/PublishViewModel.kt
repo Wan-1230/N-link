@@ -7,6 +7,8 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.nikonlink.app.camera.gallery.CameraFile
+import com.nikonlink.app.camera.gallery.CameraFileFormat
 import com.nikonlink.app.camera.gallery.PreviewShareExporter.GpsPresence
 import com.nikonlink.app.camera.gallery.export.ExportQueue
 import com.nikonlink.app.camera.gallery.export.LutLibrary
@@ -40,7 +42,13 @@ internal data class PublishSession(
     val edits: PublishEdits = PublishEdits(),
     val library: List<LutLibrary.Entry> = emptyList(),
     val busy: Boolean = false,
-    val message: String? = null
+    val message: String? = null,
+    val currentIndex: Int = 0,
+    val activeTool: PublishTool? = null,
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
+    val stepIndex: Int = 1,
+    val stepCount: Int = 1,
 )
 
 internal data class PublishProgress(
@@ -83,8 +91,12 @@ internal class PublishViewModel @Inject constructor(
     private val jobStore: ExportJobStore
 ) : ViewModel() {
     private val store = LutStore(File(context.filesDir, "luts"))
+    private val historyStore = ColorEditHistoryStore(File(context.filesDir, "color_edit_history.json"))
+    private val timelines = mutableMapOf<String, PhotoUndoTimeline>()
     private val _session = MutableStateFlow(PublishSession())
     val session = _session.asStateFlow()
+    private val _history = MutableStateFlow(historyStore.history())
+    val history = _history.asStateFlow()
     private val _progress = MutableStateFlow<PublishProgress?>(null)
     val progress = _progress.asStateFlow()
     private var libraryJob: Job? = null
@@ -95,9 +107,31 @@ internal class PublishViewModel @Inject constructor(
     private val outputs = sortedMapOf<Int, PublishOutput>()
     private val accessFailures = mutableSetOf<Int>()
 
+    private fun currentItem(state: PublishSession = _session.value): ShareDraft.ShareItem? {
+        val draft = state.draft ?: return null
+        if (draft.items.isEmpty()) return null
+        return draft.items[state.currentIndex.coerceIn(draft.items.indices)]
+    }
+
+    private fun timelineFor(item: ShareDraft.ShareItem, fallback: PublishEdits): PhotoUndoTimeline {
+        val key = photoEditKey(item)
+        return timelines.getOrPut(key) { PhotoUndoTimeline(fallback) }
+    }
+
+    private fun recordPhotoHistoryAsync(item: ShareDraft.ShareItem, edits: PublishEdits, steps: Int) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val updated = historyStore.recordEdit(item, edits, steps)
+            _history.value = updated
+        }
+    }
+
     fun open(draft: ShareDraft) {
-        if (requested == draft) return
-        close()
+        if (requested == draft && _session.value.draft == draft) return
+        // 若正在进行另一份草稿，只清理未开始的导出结果，不丢弃持久化双层历史
+        if (batchJob?.isActive != true) {
+            libraryJob?.cancel()
+            discardResults()
+        }
         requested = draft
         libraryJob = viewModelScope.launch {
             val initial = try {
@@ -106,10 +140,40 @@ internal class PublishViewModel @Inject constructor(
                     val migrated = store.migrateLegacy(settings.exportLutName)
                     if (migrated != null && settings.exportLutId == null) settings.exportLutId = migrated.id
                     val entries = store.list()
-                    val edits = if (draft.items.any { it.editable }) PublishEdits.restore(settings, store, entries)
+                    val firstItem = draft.items.firstOrNull()
+                    val defaultEdits = if (draft.items.any { it.editable }) PublishEdits.restore(settings, store, entries)
                         else PublishEdits(quality = PublishQuality.ORIGINAL)
+
+                    // 为草稿中每张照片加载其独立的第一层编辑历史（若无历史则继承默认参数）
+                    draft.items.forEach { item ->
+                        val key = photoEditKey(item)
+                        if (key !in timelines) {
+                            val saved = historyStore.recipeFor(key)?.toPublishEdits(store, entries)
+                            val initialForItem = saved ?: if (item.editable) defaultEdits
+                                else PublishEdits(quality = PublishQuality.ORIGINAL)
+                            timelines[key] = PhotoUndoTimeline(initialForItem)
+                        }
+                    }
+
+                    val activeTimeline = firstItem?.let { timelineFor(it, defaultEdits) }
+                    val edits = activeTimeline?.current ?: defaultEdits
+                    if (firstItem != null) {
+                        val updated = historyStore.recordEdit(firstItem, edits, activeTimeline?.stepCount ?: 1)
+                        _history.value = updated
+                    }
                     val missing = settings.exportLutId != null && edits.lutEntry == null && !edits.original
-                    PublishSession(draft, edits, entries, message = if (missing) "原调色文件不可读，请重新选择" else null)
+                    PublishSession(
+                        draft = draft,
+                        edits = edits,
+                        library = entries,
+                        message = if (missing) "原调色文件不可读，请重新选择" else null,
+                        currentIndex = 0,
+                        activeTool = null,
+                        canUndo = activeTimeline?.canUndo == true,
+                        canRedo = activeTimeline?.canRedo == true,
+                        stepIndex = activeTimeline?.stepIndex ?: 1,
+                        stepCount = activeTimeline?.stepCount ?: 1,
+                    )
                 }
             } catch (e: Throwable) {
                 val quality = if (draft.items.any { it.editable }) PublishQuality.STANDARD else PublishQuality.ORIGINAL
@@ -135,13 +199,163 @@ internal class PublishViewModel @Inject constructor(
         _session.value = PublishSession()
     }
 
+    fun selectPhoto(index: Int) {
+        val state = _session.value
+        val draft = state.draft ?: return
+        if (draft.items.isEmpty()) return
+        val nextIndex = index.coerceIn(draft.items.indices)
+        val item = draft.items[nextIndex]
+        val timeline = timelineFor(item, if (item.editable) state.edits else PublishEdits(quality = PublishQuality.ORIGINAL))
+        val nextEdits = timeline.current
+        val nextTool = if (!item.editable && state.activeTool != PublishTool.OUTPUT) null else state.activeTool
+        _session.update {
+            it.copy(
+                currentIndex = nextIndex,
+                edits = nextEdits,
+                activeTool = nextTool,
+                canUndo = timeline.canUndo,
+                canRedo = timeline.canRedo,
+                stepIndex = timeline.stepIndex,
+                stepCount = timeline.stepCount,
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            historyStore.markActive(photoEditKey(item))
+        }
+    }
+
+    fun setTool(tool: PublishTool?) {
+        if (tool == null) rememberEdits()
+        _session.update { it.copy(activeTool = tool) }
+    }
+
     fun edit(edits: PublishEdits) {
-        if (_progress.value == null && !_session.value.busy) _session.update { it.copy(edits = edits) }
+        if (_progress.value != null || _session.value.busy) return
+        val item = currentItem()
+        if (item == null) {
+            _session.update { it.copy(edits = edits) }
+            return
+        }
+        val timeline = timelineFor(item, _session.value.edits)
+        timeline.push(edits)
+        _session.update {
+            it.copy(
+                edits = edits,
+                canUndo = timeline.canUndo,
+                canRedo = timeline.canRedo,
+                stepIndex = timeline.stepIndex,
+                stepCount = timeline.stepCount,
+            )
+        }
+        recordPhotoHistoryAsync(item, edits, timeline.stepCount)
+    }
+
+    fun undo() {
+        if (_progress.value != null || _session.value.busy) return
+        val item = currentItem() ?: return
+        val timeline = timelines[photoEditKey(item)] ?: return
+        val previous = timeline.undo() ?: return
+        _session.update {
+            it.copy(
+                edits = previous,
+                canUndo = timeline.canUndo,
+                canRedo = timeline.canRedo,
+                stepIndex = timeline.stepIndex,
+                stepCount = timeline.stepCount,
+            )
+        }
+        recordPhotoHistoryAsync(item, previous, timeline.stepCount)
+    }
+
+    fun redo() {
+        if (_progress.value != null || _session.value.busy) return
+        val item = currentItem() ?: return
+        val timeline = timelines[photoEditKey(item)] ?: return
+        val next = timeline.redo() ?: return
+        _session.update {
+            it.copy(
+                edits = next,
+                canUndo = timeline.canUndo,
+                canRedo = timeline.canRedo,
+                stepIndex = timeline.stepIndex,
+                stepCount = timeline.stepCount,
+            )
+        }
+        recordPhotoHistoryAsync(item, next, timeline.stepCount)
+    }
+
+    /** 多图批量编辑时，一键把当前照片的参数同步应用到本批其余可编辑照片。 */
+    fun applyCurrentEditsToAll() {
+        val state = _session.value
+        val draft = state.draft ?: return
+        if (draft.items.size <= 1 || state.busy || _progress.value != null) return
+        val source = state.edits
+        var applied = 0
+        draft.items.forEach { item ->
+            if (item.editable) {
+                val tl = timelineFor(item, source)
+                tl.push(source)
+                recordPhotoHistoryAsync(item, source, tl.stepCount)
+                applied++
+            }
+        }
+        if (applied > 0) {
+            _session.update { it.copy(message = "已将当前调色方案同步到本批 $applied 张照片") }
+        }
+    }
+
+    /** 从第二层历史记录重新打开某张编辑过的照片（自动还原它的第一层专属参数）。 */
+    fun openFromHistory(entry: EditedPhotoHistoryEntry, cameraPhotos: List<CameraFile>): ShareDraft? {
+        val item = entry.toShareItem(cameraPhotos) ?: return null
+        val origin = if (item.cameraFile != null) ShareDraft.Origin.CAMERA else ShareDraft.Origin.LOCAL
+        val draft = ShareDraft(items = listOf(item), origin = origin)
+        open(draft)
+        return draft
+    }
+
+    /** 当应用重启或首次点进「调色」Tab 时，若存在上次活跃编辑照片则自动续接。 */
+    fun tryAutoResume(cameraPhotos: List<CameraFile>): ShareDraft? {
+        val existing = _session.value.draft
+        if (existing != null && existing.count > 0) return existing
+        val last = historyStore.lastActiveEntry() ?: return null
+        return openFromHistory(last, cameraPhotos)
+    }
+
+    /** 从系统照片选择器直接导入一张本地照片进入调色工作台。 */
+    fun openLocalUri(uri: Uri): ShareDraft {
+        val name = fileName(uri).ifBlank { "IMG_${System.currentTimeMillis()}.JPG" }
+        val item = ShareDraft.ShareItem(
+            fileName = name,
+            size = 0L,
+            format = CameraFileFormat.JPEG,
+            cameraFile = null,
+            localUri = uri.toString(),
+        )
+        val draft = ShareDraft(items = listOf(item), origin = ShareDraft.Origin.LOCAL)
+        open(draft)
+        return draft
+    }
+
+    fun removeHistoryEntry(key: String) {
+        timelines.remove(key)
+        viewModelScope.launch(Dispatchers.IO) {
+            _history.value = historyStore.remove(key)
+        }
+    }
+
+    fun clearHistory() {
+        timelines.clear()
+        viewModelScope.launch(Dispatchers.IO) {
+            _history.value = historyStore.clearAll()
+        }
     }
 
     fun rememberEdits() {
         val edits = _session.value.edits
         if (!edits.original && !edits.lossless) edits.persist(settings)
+        val item = currentItem() ?: return
+        val steps = timelines[photoEditKey(item)]?.stepCount ?: 1
+        recordPhotoHistoryAsync(item, edits, steps)
     }
 
     fun message(value: String?) = _session.update { it.copy(message = value) }
@@ -155,7 +369,20 @@ internal class PublishViewModel @Inject constructor(
         _session.value = state.copy(busy = true)
         libraryJob = viewModelScope.launch {
             try {
-                _session.value = withContext(Dispatchers.IO) { block(state).copy(library = store.list()) }
+                val updated = withContext(Dispatchers.IO) { block(state).copy(library = store.list()) }
+                val item = currentItem(updated)
+                val finalState = if (item != null && updated.edits != state.edits) {
+                    val tl = timelineFor(item, state.edits)
+                    tl.push(updated.edits)
+                    recordPhotoHistoryAsync(item, updated.edits, tl.stepCount)
+                    updated.copy(
+                        canUndo = tl.canUndo,
+                        canRedo = tl.canRedo,
+                        stepIndex = tl.stepIndex,
+                        stepCount = tl.stepCount,
+                    )
+                } else updated
+                _session.value = finalState
             } catch (e: Throwable) {
                 val reason = publishError(e)
                 val entries = withContext(Dispatchers.IO) { runCatching { store.list() }.getOrDefault(state.library) }
@@ -288,8 +515,9 @@ internal class PublishViewModel @Inject constructor(
                 )
                 try {
                     val item = draft.items[task.index]
+                    val itemEdits = timelines[photoEditKey(item)]?.current ?: state.edits
                     val output = withContext(Dispatchers.IO) {
-                        files.output(item, state.edits, progress.save, progress.directory)
+                        files.output(item, itemEdits, progress.save, progress.directory)
                     }
                     outputs[task.index] = output
                     tasks.finish(task.index, true)
