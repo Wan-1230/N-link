@@ -264,7 +264,8 @@ fun ShootScreen(
                                 else Box(Modifier.heightIn(max = settingsHeight)) {
                                     Column(Modifier.verticalScroll(rememberScrollState())) { settings() }
                                 }
-                                Box(Modifier.widthIn(max = 460.dp).padding(top = 4.dp, bottom = 14.dp)) {
+                                val tabPad = ui.feice.mochi.navigation.MochiTabScaffoldDefaults.contentBottomPadding()
+                                Box(Modifier.widthIn(max = 460.dp).padding(top = 4.dp, bottom = tabPad + 12.dp)) {
                                     controls()
                                 }
                             }
@@ -380,7 +381,10 @@ private fun ShootOffline(
         )
         Button(
             onClick = device, modifier = Modifier.padding(top = 12.dp).heightIn(min = 48.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = StudioGold, contentColor = Color(0xFF1A1404))
+            colors = ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+            )
         ) { Text("前往信息页连接") }
     }
 }

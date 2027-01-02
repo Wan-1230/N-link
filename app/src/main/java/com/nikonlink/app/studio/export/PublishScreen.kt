@@ -157,9 +157,12 @@ fun PublishScreen(
         val wide = maxWidth >= 760.dp && maxWidth > maxHeight
         val minHeight = if (wide) 360.dp else if (tool == null) 480.dp else 620.dp
         val height = maxOf(maxHeight, minHeight + 164.dp * (scale - 1f))
+        val bottomClearance = if (embeddedInColorTab) {
+            ui.feice.mochi.navigation.MochiTabScaffoldDefaults.contentBottomPadding()
+        } else 0.dp
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).height(height)
-                .padding(horizontal = 20.dp).padding(bottom = 12.dp)
+                .padding(horizontal = 20.dp).padding(bottom = bottomClearance + 12.dp)
         ) {
             Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (!embeddedInColorTab) {

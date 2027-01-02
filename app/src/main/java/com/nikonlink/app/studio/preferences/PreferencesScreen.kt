@@ -30,9 +30,17 @@ import com.nikonlink.app.camera.gallery.export.CuratedFilters
 import com.nikonlink.app.camera.gallery.export.ExportTemplates
 import com.nikonlink.app.device.DashboardViewModel
 import com.nikonlink.app.shared.common.AppSettings
+import com.nikonlink.app.shared.ui.glass.UiFlags
+import com.nikonlink.app.ui.mochi.LocalNLinkAppearance
+import com.nikonlink.app.ui.mochi.NLinkHeroCardStyle
+import com.nikonlink.app.ui.mochi.NLinkPalettePickerRow
+import com.nikonlink.app.ui.mochi.NLinkSegmentBar
+import com.nikonlink.app.ui.mochi.NLinkThemePrefs
+import kotlinx.collections.immutable.persistentListOf
+import ui.feice.mochi.navigation.MochiTabScaffoldDefaults
 
 private enum class PreferencePage(val title: String) {
-    HOME("设置"), ACCESS("权限与后台"), CONNECTION("设备连接"), TRANSFER("传输与保存"),
+    HOME("设置"), APPEARANCE("外观与主题"), ACCESS("权限与后台"), CONNECTION("设备连接"), TRANSFER("传输与保存"),
     MONITOR("拍摄与监看"), EXPORT("出片偏好"), LUT("调色库"), PRIVACY("隐私与数据"),
     DIAGNOSTICS("诊断与日志"), ABOUT("更新与支持")
 }
@@ -126,15 +134,17 @@ fun PreferencesScreen(dashboard: DashboardViewModel) {
                     if (target == PreferencePage.LUT) {
                         PreferenceLibrary(values, settings)
                     } else {
+                        val bottomClearance = MochiTabScaffoldDefaults.contentBottomPadding()
                         Column(
                             Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
-                                .padding(horizontal = 20.dp).padding(bottom = 20.dp)
+                                .padding(horizontal = 20.dp).padding(bottom = bottomClearance + 24.dp)
                         ) {
                             when (target) {
                                 PreferencePage.HOME -> PreferenceIndex(values, services) {
                                     lutParent = PreferencePage.HOME
                                     page = it
                                 }
+                                PreferencePage.APPEARANCE -> AppearancePreferences()
                                 PreferencePage.ACCESS -> PreferenceAccess(services, settings)
                                 PreferencePage.CONNECTION -> ConnectionPreferences(values, settings)
                                 PreferencePage.TRANSFER -> TransferPreferences(values, settings)
@@ -160,6 +170,7 @@ fun PreferencesScreen(dashboard: DashboardViewModel) {
 
 @Composable
 private fun PreferenceIndex(values: PreferenceSnapshot, services: StudioPreferenceServices, open: (PreferencePage) -> Unit) {
+    val appearance = LocalNLinkAppearance.current
     val transferSummary = when {
         values.sync -> "自动下载已开"
         values.marked -> "标记后下载"
@@ -169,6 +180,13 @@ private fun PreferenceIndex(values: PreferenceSnapshot, services: StudioPreferen
         "PARAM_BAR" -> "参数栏"
         "WHITE_BORDER" -> "白边"
         else -> "无相框"
+    }
+    PrefSection {
+        PrefLine(
+            Icons.Outlined.ColorLens,
+            "外观与主题",
+            "${NLinkThemePrefs.labelOf(appearance.themeMode)} · ${appearance.palette.label} · ${appearance.heroCardStyle.label}",
+        ) { open(PreferencePage.APPEARANCE) }
     }
     PrefSection {
         PrefLine(Icons.Outlined.Link, "设备连接", values.channel + " · " + networkName(values.network)) {
@@ -199,6 +217,68 @@ private fun PreferenceIndex(values: PreferenceSnapshot, services: StudioPreferen
     }
 }
 
+
+@Composable
+private fun AppearancePreferences() {
+    val context = LocalContext.current
+    val appearance = LocalNLinkAppearance.current
+
+    PrefSection("深浅模式") {
+        Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp)) {
+            NLinkSegmentBar(
+                selectedIndex = appearance.themeMode.coerceIn(0, 2),
+                onSelect = { NLinkThemePrefs.setThemeMode(context, it) },
+                items = persistentListOf("跟随系统", "浅色", "深色"),
+                icons = persistentListOf("smartphone", "sun", "moon"),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+
+    PrefSection("光学配色方案") {
+        NLinkPalettePickerRow(
+            selected = appearance.palette,
+            onSelect = { NLinkThemePrefs.setPalette(context, it) },
+        )
+    }
+
+    PrefSection("主页相机状态卡") {
+        Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp)) {
+            NLinkSegmentBar(
+                selectedIndex = appearance.heroCardStyle.ordinal,
+                onSelect = { idx ->
+                    NLinkThemePrefs.setHeroCardStyle(context, NLinkHeroCardStyle.entries[idx])
+                },
+                items = persistentListOf(
+                    NLinkHeroCardStyle.MIXED.label,
+                    NLinkHeroCardStyle.GALLERY.label,
+                    NLinkHeroCardStyle.INSTRUMENT.label,
+                ),
+                icons = persistentListOf("disc", "image", "gauge"),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+
+    PrefSection("质感与暗房") {
+        PrefSwitch(
+            Icons.Outlined.BlurOn,
+            "液态玻璃质感",
+            appearance.glassEnabled,
+            "底栏、相册选片工具栏与悬浮胶囊启用折射毛玻璃",
+        ) { enabled ->
+            UiFlags.prefs(context).edit().putBoolean(UiFlags.CLASSIC, !enabled).apply()
+            UiFlags.notifyChanged()
+        }
+        PrefDivider()
+        PrefSwitch(
+            Icons.Outlined.DarkMode,
+            "OLED 纯黑暗房",
+            appearance.pureBlackDark,
+            "深色模式下背景切换为纯黑 #000000，降低夜间外拍眩光",
+        ) { NLinkThemePrefs.setPureBlackDark(context, it) }
+    }
+}
 
 private fun networkName(value: String) =
     if (value == AppSettings.STA_MODE_PHONE_HOTSPOT) "手机热点" else "同一无线网络"

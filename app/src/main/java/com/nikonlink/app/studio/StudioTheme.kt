@@ -118,8 +118,35 @@ internal fun StudioTheme(
     content: @Composable () -> Unit,
 ) {
     NLinkMochiTheme(forceDark = dark) {
+        val mc = MochiTheme.colorScheme
+        val base = if (mc.isDark) CarbonNight else CarbonDay
+        // 将用户选定的多配色方案（尼康经典 / 光学松绿 / 胶片绯红 / 钛金暮蓝 / 壁纸 Monet）与纯黑暗房同步映射到 Material3
+        val dynamicScheme = base.copy(
+            primary = mc.primary,
+            onPrimary = mc.onPrimary,
+            primaryContainer = mc.primaryContainer,
+            onPrimaryContainer = mc.onPrimaryContainer,
+            secondary = mc.secondary,
+            secondaryContainer = mc.secondaryContainer,
+            onSecondaryContainer = mc.onSecondaryContainer,
+            background = mc.background,
+            onBackground = mc.onBackground,
+            surface = if (mc.isDark) mc.surfaceContainerLow else mc.surfaceBright,
+            surfaceTint = mc.primary,
+            onSurface = mc.onSurface,
+            surfaceContainerLowest = mc.surfaceContainerLowest,
+            surfaceContainerLow = mc.surfaceContainerLow,
+            surfaceContainer = mc.surfaceContainer,
+            surfaceContainerHigh = mc.surfaceContainerHigh,
+            surfaceContainerHighest = mc.surfaceContainerHighest,
+            surfaceVariant = mc.surfaceVariant,
+            onSurfaceVariant = mc.onSurfaceVariant,
+            outline = mc.outline,
+            outlineVariant = mc.outlineVariant,
+            error = mc.error,
+        )
         MaterialTheme(
-            colorScheme = if (dark || MochiTheme.colorScheme.isDark) CarbonNight else CarbonDay,
+            colorScheme = dynamicScheme,
             typography = Type,
             shapes = Shapes(
                 extraSmall = MochiRoundedRectangle(8.dp),
@@ -128,8 +155,13 @@ internal fun StudioTheme(
                 large = MochiRoundedRectangle(22.dp),
                 extraLarge = MochiRoundedRectangle(28.dp),
             ),
-            content = content,
-        )
+        ) {
+            // 提供 Material3 LocalContentColor，确保未使用 Surface 包裹的暗色页（如 MochiTabScaffold 内部）文字与图标保持高对比前景色
+            androidx.compose.runtime.CompositionLocalProvider(
+                LocalContentColor provides dynamicScheme.onBackground,
+                content = content,
+            )
+        }
     }
 }
 

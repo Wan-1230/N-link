@@ -192,11 +192,12 @@ internal fun AlbumGrid(
         }
     }
 
+    val bottomClearance = ui.feice.mochi.navigation.MochiTabScaffoldDefaults.contentBottomPadding()
     LazyVerticalGrid(
         columns = GridCells.Adaptive(96.dp),
         state = state,
         modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp).albumDrag(state, data, transfer, onSelect),
-        contentPadding = PaddingValues(bottom = 20.dp),
+        contentPadding = PaddingValues(bottom = bottomClearance + 88.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {

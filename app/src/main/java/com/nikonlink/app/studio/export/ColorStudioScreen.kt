@@ -260,9 +260,10 @@ private fun ColorWorkbenchEmpty(
     onRemoveEntry: (EditedPhotoHistoryEntry) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val bottomClearance = ui.feice.mochi.navigation.MochiTabScaffoldDefaults.contentBottomPadding()
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = bottomClearance + 24.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item("hero") {
@@ -311,7 +312,7 @@ private fun ColorWorkbenchEmpty(
                             colors = filledColors,
                             modifier = Modifier.weight(1f),
                         ) {
-                            Text("从相册选图", fontWeight = FontWeight.SemiBold)
+                            Text("从相册选图", color = colors.onPrimary, fontWeight = FontWeight.SemiBold)
                         }
                         MochiButton(
                             onClick = onPickLocalFile,
@@ -319,7 +320,7 @@ private fun ColorWorkbenchEmpty(
                             colors = tonalColors,
                             modifier = Modifier.weight(1f),
                         ) {
-                            Text("导入本地照片", fontWeight = FontWeight.SemiBold)
+                            Text("导入本地照片", color = colors.onSurface, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -421,7 +422,7 @@ private fun ColorHistorySheet(
                     colors = sheetFilled,
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text("从相册新选", fontWeight = FontWeight.SemiBold)
+                    Text("从相册新选", color = sheetColors.onPrimary, fontWeight = FontWeight.SemiBold)
                 }
                 MochiButton(
                     onClick = onPickLocalFile,
@@ -429,7 +430,7 @@ private fun ColorHistorySheet(
                     colors = sheetTonal,
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text("导入本地图", fontWeight = FontWeight.SemiBold)
+                    Text("导入本地图", color = sheetColors.onSurface, fontWeight = FontWeight.SemiBold)
                 }
             }
 

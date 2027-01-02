@@ -39,14 +39,14 @@ import java.time.format.DateTimeFormatter
 
 /** 正交媒体维度筛选（与 [AlbumFormatScope] 独立组合，不会互相强制覆盖）。 */
 internal enum class AlbumMediaScope(val label: String, val pillLabel: String) {
-    ALL("全部（照片+视频）", "全部媒体"),
+    ALL("全部媒体", "全部媒体"),
     PHOTOS("仅照片", "仅照片"),
     VIDEOS("仅视频", "仅视频"),
 }
 
 /** 正交照片格式维度筛选（当选择「仅视频」时自动收纳，其余情况仅过滤照片格式而不隐藏视频）。 */
 internal enum class AlbumFormatScope(val label: String, val pillLabel: String) {
-    ALL("全部格式（RAW+JPG）", "全部格式"),
+    ALL("全部格式", "全部格式"),
     RAW("仅 RAW", "仅 RAW"),
     JPG("仅 JPG", "仅 JPG"),
 }

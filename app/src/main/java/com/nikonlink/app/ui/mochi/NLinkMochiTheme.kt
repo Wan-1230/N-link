@@ -43,6 +43,28 @@ val LocalNLinkToast = staticCompositionLocalOf<MochiToastState> {
     error("LocalNLinkToast not provided")
 }
 
+val LocalNLinkAppearance = staticCompositionLocalOf<NLinkAppearanceState> {
+    error("LocalNLinkAppearance not provided")
+}
+
+/**
+ * 主页相机状态卡外观样式：
+ * - [MIXED]：默认混搭（紧凑精工肩屏小卡 + 柔化实拍底图 + 右侧 62dp 圆形连接圆盘 + 嵌入式 LCD 读数）；
+ * - [GALLERY]：上游原版 1.66:1 实拍画廊大图卡；
+ * - [INSTRUMENT]：纯阳极氧化炭黑精工硬件小卡（无底图、极简高对比）。
+ */
+enum class NLinkHeroCardStyle(val id: String, val label: String) {
+    MIXED("mixed", "精工圆盘"),
+    GALLERY("gallery", "实拍画廊"),
+    INSTRUMENT("instrument", "极简仪表"),
+    ;
+
+    companion object {
+        fun fromId(id: String?): NLinkHeroCardStyle =
+            entries.firstOrNull { it.id == id } ?: MIXED
+    }
+}
+
 /**
  * 精选光学配色方案：
  * 默认使用「尼康经典」（纯净中性瓷白画布 + 曜黑主控 + 尼康琥珀金高光，深色模式为阳极氧化暗房 + 琥珀金），
@@ -159,6 +181,7 @@ object NLinkThemePrefs {
     const val KEY_THEME_MODE = "mochi_theme_mode"
     const val KEY_PALETTE = "mochi_palette_id"
     const val KEY_PURE_BLACK = "mochi_pure_black_dark"
+    const val KEY_HERO_CARD_STYLE = "mochi_hero_card_style"
 
     const val MODE_SYSTEM = 0
     const val MODE_LIGHT = 1
@@ -166,6 +189,14 @@ object NLinkThemePrefs {
 
     private fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun getHeroCardStyle(context: Context): NLinkHeroCardStyle =
+        NLinkHeroCardStyle.fromId(prefs(context).getString(KEY_HERO_CARD_STYLE, NLinkHeroCardStyle.MIXED.id))
+
+    fun setHeroCardStyle(context: Context, style: NLinkHeroCardStyle) {
+        prefs(context).edit().putString(KEY_HERO_CARD_STYLE, style.id).apply()
+        UiFlags.notifyChanged()
+    }
 
     fun getThemeMode(context: Context): Int {
         val p = prefs(context)
@@ -219,6 +250,7 @@ class NLinkAppearanceState(
     themeMode: Int,
     palette: NLinkPalette,
     pureBlackDark: Boolean,
+    heroCardStyle: NLinkHeroCardStyle,
     glassEnabled: Boolean,
     reduceTransparency: Boolean,
     reduceMotion: Boolean,
@@ -226,6 +258,7 @@ class NLinkAppearanceState(
     var themeMode by mutableIntStateOf(themeMode)
     var palette by mutableStateOf(palette)
     var pureBlackDark by mutableStateOf(pureBlackDark)
+    var heroCardStyle by mutableStateOf(heroCardStyle)
     var glassEnabled by mutableStateOf(glassEnabled)
     var reduceTransparency by mutableStateOf(reduceTransparency)
     var reduceMotion by mutableStateOf(reduceMotion)
@@ -239,6 +272,7 @@ fun rememberNLinkAppearanceState(): NLinkAppearanceState {
             themeMode = NLinkThemePrefs.getThemeMode(context),
             palette = NLinkThemePrefs.getPalette(context),
             pureBlackDark = NLinkThemePrefs.getPureBlackDark(context),
+            heroCardStyle = NLinkThemePrefs.getHeroCardStyle(context),
             glassEnabled = UiFlags.glassEnabled(context),
             reduceTransparency = UiFlags.reduceTransparency(context),
             reduceMotion = UiFlags.systemAnimationsOff(context),
@@ -250,6 +284,7 @@ fun rememberNLinkAppearanceState(): NLinkAppearanceState {
             state.themeMode = NLinkThemePrefs.getThemeMode(context)
             state.palette = NLinkThemePrefs.getPalette(context)
             state.pureBlackDark = NLinkThemePrefs.getPureBlackDark(context)
+            state.heroCardStyle = NLinkThemePrefs.getHeroCardStyle(context)
             state.glassEnabled = UiFlags.glassEnabled(context)
             state.reduceTransparency = UiFlags.reduceTransparency(context)
             state.reduceMotion = UiFlags.systemAnimationsOff(context)
@@ -261,6 +296,7 @@ fun rememberNLinkAppearanceState(): NLinkAppearanceState {
             if (key == NLinkThemePrefs.KEY_THEME_MODE ||
                 key == NLinkThemePrefs.KEY_PALETTE ||
                 key == NLinkThemePrefs.KEY_PURE_BLACK ||
+                key == NLinkThemePrefs.KEY_HERO_CARD_STYLE ||
                 key == UiFlags.CLASSIC ||
                 key == UiFlags.REDUCE_TRANSPARENCY ||
                 key == UiFlags.MOTION
@@ -346,6 +382,7 @@ fun NLinkMochiTheme(
 
     CompositionLocalProvider(
         LocalNLinkToast provides toastState,
+        LocalNLinkAppearance provides appearance,
         LocalMochiReduceMotion provides appearance.reduceMotion,
     ) {
         MochiTheme(

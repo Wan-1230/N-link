@@ -147,11 +147,12 @@ fun NLinkStatusBadge(
     val fg = if (darkSurface) InstrumentOnSurface else MochiTheme.colorScheme.onSurface
     Row(
         modifier = modifier
+            .height(26.dp)
             .clip(MochiCapsule)
             .background(bg)
-            .padding(horizontal = 11.dp, vertical = 5.dp),
+            .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Box(
             modifier = Modifier
@@ -187,11 +188,12 @@ fun NikonCameraHeroCard(
     showPrimaryHub: Boolean,
     onPrimaryHubClick: () -> Unit,
     modifier: Modifier = Modifier,
+    headerTrailingExtra: (@Composable () -> Unit)? = null,
 ) {
     val accent = MochiTheme.colorScheme.primary
     val statusDot = when {
         connected -> InstrumentConnectedGreen
-        busy -> InstrumentAccentGold
+        busy -> accent
         error -> InstrumentRecordRed
         else -> InstrumentMuted.copy(alpha = 0.6f)
     }
@@ -221,7 +223,7 @@ fun NikonCameraHeroCard(
                         .background(accent.copy(alpha = 0.22f)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    MochiLucideIcon("aperture", tint = InstrumentAccentGold, size = 14.dp)
+                    MochiLucideIcon("aperture", tint = accent, size = 14.dp)
                 }
                 Text(
                     text = channelTag,
@@ -229,16 +231,22 @@ fun NikonCameraHeroCard(
                     color = InstrumentMuted,
                 )
             }
-            NLinkStatusBadge(
-                text = when {
-                    connected -> "已连接"
-                    busy -> "连接中"
-                    error -> "连接异常"
-                    else -> "待机"
-                },
-                dotColor = statusDot,
-                darkSurface = true,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                headerTrailingExtra?.invoke()
+                NLinkStatusBadge(
+                    text = when {
+                        connected -> "已连接"
+                        busy -> "连接中"
+                        error -> "连接异常"
+                        else -> "待机"
+                    },
+                    dotColor = statusDot,
+                    darkSurface = true,
+                )
+            }
         }
 
         // 中央主角行：相机大型号 + 一句话实时状态 + 右侧圆形主操作枢纽
@@ -273,14 +281,14 @@ fun NikonCameraHeroCard(
                     targetValue = when {
                         connected -> InstrumentConnectedGreen.copy(alpha = 0.18f)
                         busy -> InstrumentSurfaceElevated
-                        else -> InstrumentAccentGold
+                        else -> accent
                     },
                     label = "hubBg",
                 )
                 val hubContent = when {
                     connected -> InstrumentConnectedGreen
                     busy -> InstrumentRecordRed
-                    else -> Color(0xFF14120B)
+                    else -> MochiTheme.colorScheme.onPrimary
                 }
                 Box(
                     modifier = Modifier
@@ -308,7 +316,7 @@ fun NikonCameraHeroCard(
                             progress = null,
                             size = 54.dp,
                             strokeWidth = 3.dp,
-                            color = InstrumentAccentGold,
+                            color = accent,
                         ) {
                             MochiLucideIcon("x", tint = hubContent, size = 20.dp)
                         }
@@ -626,9 +634,8 @@ fun NLinkPalettePickerRow(
 }
 
 /**
- * 饱满立体分段切换栏（替代干瘪细条分段器）：
- * - 46dp 充盈高度 + 连续圆角凹槽轨道 + 弹簧滑动高亮滑块；
- * - 浅色模式为微冷凹槽 + 纯白微投影浮块；深色模式为深炭凹槽 + 抬升高亮阳极氧化滑块 + 琥珀金图标高光，层次清晰不倒挂。
+ * 简约分段切换栏：
+ * 去除多余的外框描边与厚重投影，采用单层柔和胶囊轨 + 轻量高亮滑块 + 弹簧位移，保持克制与通透。
  */
 @Composable
 fun NLinkSegmentBar(
@@ -638,44 +645,39 @@ fun NLinkSegmentBar(
     modifier: Modifier = Modifier,
     icons: ImmutableList<String>? = null,
     enabled: Boolean = true,
-    height: Dp = 46.dp,
+    height: Dp = 42.dp,
     darkSurface: Boolean = false,
 ) {
     if (items.isEmpty()) return
     val isDark = darkSurface || MochiTheme.colorScheme.isDark
     val safeIndex = selectedIndex.coerceIn(0, items.lastIndex)
 
-    val trackShape = MochiRoundedRectangle(15.dp)
-    val thumbShape = MochiRoundedRectangle(11.dp)
-    val trackBg = if (isDark) Color(0xFF12141B) else Color(0xFFE5E8EF)
-    val trackRim = if (isDark) Color.White.copy(alpha = 0.07f) else Color.Transparent
-    val thumbBg = if (isDark) Color(0xFF282E3B) else Color.White
-    val thumbRim = if (isDark) Color.White.copy(alpha = 0.11f) else Color.Transparent
+    val trackShape = MochiCapsule
+    val thumbShape = MochiCapsule
+    val trackBg = if (isDark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.055f)
+    val thumbBg = if (isDark) Color.White.copy(alpha = 0.13f) else Color.White
     val activeText = if (isDark) Color(0xFFF8FAFC) else Color(0xFF14161A)
     val inactiveText = if (isDark) Color(0xFF8D95A5) else Color(0xFF5D6370)
-    val activeIconTint = if (isDark) InstrumentAccentGold else Color(0xFF14161A)
+    val activeIconTint = if (isDark) MochiTheme.colorScheme.primary else Color(0xFF14161A)
 
     BoxWithConstraints(
         modifier = modifier
             .height(height)
             .clip(trackShape)
             .background(trackBg)
-            .then(
-                if (isDark) Modifier.border(1.dp, trackRim, trackShape) else Modifier,
-            )
-            .padding(4.dp),
+            .padding(3.dp),
     ) {
         val segWidth = maxWidth / items.size
         val thumbOffset by animateDpAsState(
             targetValue = segWidth * safeIndex,
             animationSpec = spring(
-                dampingRatio = 0.82f,
+                dampingRatio = 0.84f,
                 stiffness = Spring.StiffnessMedium,
             ),
             label = "segmentThumbOffset",
         )
 
-        // 弹簧滑动高亮块
+        // 轻量弹簧滑块（无双层描边与厚重阴影）
         Box(
             modifier = Modifier
                 .offset(x = thumbOffset)
@@ -684,20 +686,17 @@ fun NLinkSegmentBar(
                 .then(
                     if (!isDark) {
                         Modifier.shadow(
-                            elevation = 3.dp,
+                            elevation = 1.dp,
                             shape = thumbShape,
-                            ambientColor = Color.Black.copy(alpha = 0.08f),
-                            spotColor = Color.Black.copy(alpha = 0.14f),
+                            ambientColor = Color.Black.copy(alpha = 0.04f),
+                            spotColor = Color.Black.copy(alpha = 0.08f),
                         )
                     } else {
                         Modifier
                     },
                 )
                 .clip(thumbShape)
-                .background(thumbBg)
-                .then(
-                    if (isDark) Modifier.border(0.75.dp, thumbRim, thumbShape) else Modifier,
-                ),
+                .background(thumbBg),
         )
 
         // 前景文字与图标层
@@ -842,26 +841,19 @@ fun NLinkFilterPill(
     alignEnd: Boolean = false,
 ) {
     val isDark = MochiTheme.colorScheme.isDark
-    val bg by animateColorAsState(
-        targetValue = when {
-            active && isDark -> InstrumentAccentGold
-            active -> Color(0xFF1B1D24)
-            isDark -> Color(0xFF202530)
-            else -> Color.White
-        },
-        label = "filterPillBg",
+    val primary = MochiTheme.colorScheme.primary
+    // 保留 MochiDropdown 原生液态玻璃底色（不覆盖为实色不透明块），激活态叠加轻量主题色染光与高对比前景
+    val defaults = MochiDropdownDefaults.dropdownColors()
+    val buttonTint by animateColorAsState(
+        targetValue = if (active) primary.copy(alpha = if (isDark) 0.24f else 0.18f) else defaults.buttonColor,
+        label = "filterPillGlassBg",
     )
     val fg by animateColorAsState(
-        targetValue = when {
-            active && isDark -> Color(0xFF151208)
-            active -> Color.White
-            else -> MochiTheme.colorScheme.onSurface
-        },
+        targetValue = if (active) primary else MochiTheme.colorScheme.onSurface,
         label = "filterPillFg",
     )
-    val panelBg = if (isDark) Color(0xFF212633) else Color.White
-    val selectedBg = if (isDark) InstrumentAccentGold.copy(alpha = 0.16f) else MochiTheme.colorScheme.primary.copy(alpha = 0.10f)
-    val selectedFg = if (isDark) InstrumentAccentGold else MochiTheme.colorScheme.primary
+    val selectedBg = primary.copy(alpha = if (isDark) 0.18f else 0.12f)
+    val selectedFg = primary
 
     val mochiItems = remember(options, selectedIndex) {
         options.mapIndexed { idx, opt ->
@@ -881,11 +873,9 @@ fun NLinkFilterPill(
         items = mochiItems,
         onItemClick = onSelect,
         selectedIndex = selectedIndex,
-        colors = MochiDropdownDefaults.dropdownColors(
-            buttonColor = bg,
+        colors = defaults.copy(
+            buttonColor = buttonTint,
             buttonContentColor = fg,
-            panelColor = panelBg,
-            panelContentColor = MochiTheme.colorScheme.onSurface,
             selectedColor = selectedBg,
             selectedContentColor = selectedFg,
         ),
